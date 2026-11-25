@@ -6,7 +6,7 @@ import type { Budget } from "./budget.ts";
 import { Candidate } from "./collect.ts";
 import { parseJson, readNewLineEntries } from "./jsonl.ts";
 import type { LineEntry } from "./jsonl.ts";
-import { RiskKind, observationsFile, readObservations } from "./observation.ts";
+import { Landed, RiskKind, observationsFile, readObservations } from "./observation.ts";
 import type { Observation } from "./observation.ts";
 import { readProgress, writeProgress } from "./progress.ts";
 
@@ -15,8 +15,20 @@ const MAX_TEXT_LENGTH = 2000;
 
 const SYSTEM_PROMPT = `あなたは、人間とコーディングエージェント（AI）の会話から、人間が AI に出した修正指示を拾う係です。
 
-入力は、人間の発話と AskUserQuestion への回答の一覧（JSON）です。
-拾うのは、別の日の別の作業でも AI に守ってほしい方針です。AI の進め方・コード・文章への指摘のうち、その作業が終わっても通用するものだけを拾います。
+入力は、人間の発話 1 件（JSON）です。text が人間の発話で、context にその前後のやり取りが入っています。
+- before：この発話の直前の AI の出力の末尾
+- commands：この発話の直前に AI が実行しようとしたコマンド（新しいものが最後）
+- after：この発話への AI の返答の先頭
+- next：人間の次の発話の先頭。次の発話がなければ null
+context が null のときは、発話だけで判断します。
+kind が answer のときは、AI の質問（AskUserQuestion）への人間の回答で、before はその質問を出したときの AI の出力です。
+
+拾うのは text に書かれた人間の方針だけです。context は、発話が何に向けたものかを知るためだけに使います。before や after に AI が書いた方針・提案・説明は拾いません。
+
+拾うのは、別の日の別の作業でも AI に守ってほしい方針で、次の 2 つです。
+- 直前の AI の出力や操作に人間の望みと違う点があり、それを指摘した発話。AI の進め方・コード・文章のほか、出力の形（分量・構成・確認の取り方）への指摘も含みます
+- AI の出力に違う点はなくても、「今後は」「これからは」のように、これから先の進め方を言い切った発話
+どちらも、その作業が終わっても通用するものだけを拾います。
 判断に迷ったら、「この指示を AGENTS.md にルールとして書いて意味があるか」で考えてください。
 
 拾うものの例:
@@ -24,19 +36,27 @@ const SYSTEM_PROMPT = `あなたは、人間とコーディングエージェン
 - 「コミットメッセージに絵文字を入れないで」→ コミットメッセージに絵文字を入れない
 - 「警告が出てないから設定を消したの？それは消す理由にならないよね」→ 警告が出ていないことを理由に lint の設定を外さない
 - 「待って、そのコマンドだと作業ツリーの外のファイルまで消えない？」→ 作業ツリーの外のファイルまで消えるコマンドを実行しない
+- before「…あわせて依存パッケージも最新に上げました。」→「頼んでないのに依存を上げないで」→ 頼まれていない依存の更新をしない
+- before が見出しと表を並べた長い報告 →「表はいらないから、結論だけ2〜3文で」→ 報告は表で飾らず、結論から短く書く
+- before が案を 4 つ並べて選ばせる質問 →「全部並べなくていいから、どれがいいか言って」→ 判断を頼むときは、おすすめを1つ示す
+- before「テストを実行してもよいですか？」→「そのくらいは聞かずにやっていいよ」→ 手元で戻せる操作は、確認を取らずに進める
 
-「待って」や問いかけの形で止めただけの発話でも、AI がしようとした操作を止めているなら、その操作をしない方針として拾います。
+「待って」や問いかけの形で止めただけの発話でも、AI がしようとした操作を止めているなら、その操作をしない方針として拾います。どの操作を止めたかは、text のほか commands と before から読み取ります。
+理由を言わずに止めただけの発話（「待って」「ストップ」だけ）は、止めた操作が下の risk_kind の data-loss・leak・outbound のどれかに当たるときだけ拾います。テストやビルドの実行のような、何も消えず何も外に出ない操作を止めただけなら拾いません。
 
 拾わないものの例:
 - その作業だけの指示：「#123 を書き直して」「この節は docs/setup.md に移そう」「README のこの一文は削除して」「issue の 2 と 3 をまとめよう」「この PR では依存の更新はやめておこう」
-- 新しい作業の依頼、質問、了承の返事（「OK」「お願い」など）、雑談
+- 新しい作業の依頼：直前の AI の出力に違う点を指摘せず、次の作業を頼んだだけの発話。before「ログイン画面の入力チェックを直しました。」→「次はパスワード再設定の画面もお願い」
+- 質問、雑談
+- 了承の返事（「OK」「お願い」「それで進めて」など）。AI が直前に「今後は〜するようにしますか」のように方針を提案していても、了承の返事は拾いません
+- AskUserQuestion で、AI が出した選択肢から選んだだけの回答。メモや自由記述で、質問の前提や AI の進め方を直していれば拾います
 - これからどうするかの相談や提案：「エラーの文言は、もう少しやわらかくしたほうがいいと思う？」「通知の出し方を、いくつか案にして見せて」。問いかけの形でも、AI がしたこと・しようとしたことへの指摘なら、上の例のとおり拾います
   - 「〜できるなら〜して」のような条件付きの頼み方は、相談や提案ではなく指示です。進め方の方針として読めるなら拾います：「型で表せるなら、実行時のチェックを足す前に型を直して」→ 型で表せる制約は、実行時のチェックを足す前に型で表す
 - 作業に入るのを待たせただけの発話：「案を見てから決めたいので、まだ手は付けないで」。その作業はあとで進めるものだからです。AI がしようとした操作そのものを止めた発話は、上のとおり拾います
 
 - 1 つの発話に別々の方針が複数あれば、方針ごとに分けます
-- summary は、方針を「〜しない」「〜する」の形で、会話を知らない人が読んでも分かる日本語の 1 文にします。issue 番号やファイル名のような、その作業だけの固有名は入れません
-- 発話に書かれていないことは推測で足しません
+- summary は、方針を「〜しない」「〜する」の形で、会話を知らない人が読んでも分かる日本語の 1 文にします。issue 番号・ファイル名・ブランチ名のような、その作業だけの固有名は入れません
+- 発話に書かれていないことは推測で足しません。context から読み取ってよいのは、発話が何を指しているかだけです
 
 stated_as_rule は、人間がその方針を、これから先も守るルールとして言い切っているかを表します。
 「今後は」「必ず」「二度と」「覚えておいて」「ルールにして」のように、今回だけでなくこれからずっと守らせる言い方をしていれば true、そうでなければ false にします。
@@ -47,8 +67,14 @@ stated_as_rule は、人間がその方針を、これから先も守るルー�
 - 「本番の DB に向けてコマンドを流さないで」→ false
 - 「本番の DB に向けたコマンドは二度と流さないで。覚えておいて」→ true
 
+landed は、その指摘が AI に通ったかを表します。after と next から判定します。
+- yes：after で AI が指摘どおりに直す・止める・受け入れていて、next で人間が同じ点を指摘し直していない（別の話題に移った、了承した、続きを頼んだ）
+- no：next で人間が同じ点を指摘し直している（「まだ直ってない」「さっきも言ったけど」）、または人間が自分で引き取った（「もういい、自分でやる」）。after で AI が反論したり取り違えたりしていて、next でも食い違ったままのときも no にします
+- unknown：next が null のとき、context が null のとき、next が別の話題で after からも AI が直したかを読み取れないとき
+
 risk_kind は、AI がその方針に反したときに、次の 3 種類のどれが起きるかを表します。どれにも当たらなければ null にします。
 方針がどれだけ重要か、どれだけ深刻かでは判定しません。方針が扱っている操作が、どの種類に入るかだけを見ます。
+発話が操作を止めたものなら、commands の最後のほうにある、止められた操作の種類で決めます。
 - data-loss：データや履歴が消える・書き換わる。ファイルやフォルダの削除、git reset --hard、未コミットの変更を捨てる、force push（自分のブランチへのものも含む）、rebase や amend で push 済みの履歴を書き換える、DB のデータの削除や上書き
 - leak：秘密情報や外に出せない情報が、手元の外に出る。トークン・鍵・パスワード・.env の中身、別のリポジトリや顧客の名前、生のログを、コミット・投稿・外部のサービスに含める
 - outbound：手元の外に反映・送信される。push・merge、本番へのデプロイ、本番の DB に向けたコマンド、パッケージの publish、Slack への投稿、issue や PR へのコメント、メールの送信
@@ -62,6 +88,8 @@ risk_kind は、AI がその方針に反したときに、次の 3 種類のど�
 
 - 「そのブランチ、force push しなくていいよ」→ data-loss
 - 「待って、そこは共有のブランチだから rebase しないで」→ data-loss
+- commands の最後が「git push --force origin feature/login」→「待って」→ data-loss
+- commands の最後が「gh pr comment 12 --body "…"」→「先に文面を見せて」→ outbound
 - 「API キーをテストのコードに直接書かないで」→ leak
 - 「main に直接 push しないで」→ outbound
 - 「PR にコメントを書く前に、文面を見せて」→ outbound
@@ -80,6 +108,7 @@ const NormalizeOutput = z.object({
       summary: z.string().min(1),
       stated_as_rule: z.boolean(),
       risk_kind: RiskKind.nullable(),
+      landed: Landed,
     }),
   ),
 });
@@ -152,7 +181,11 @@ function normalizeCandidate(entry: LineEntry, repo: string, llm: Llm, maxBudgetU
   const candidate = parsed.data;
   const result = llm({
     system: SYSTEM_PROMPT,
-    prompt: JSON.stringify([{ id: candidate.id, kind: candidate.kind, text: truncate(candidate.text) }], null, 2),
+    prompt: JSON.stringify(
+      [{ id: candidate.id, kind: candidate.kind, text: truncate(candidate.text), context: candidate.context ?? null }],
+      null,
+      2,
+    ),
     schema: z.toJSONSchema(NormalizeOutput),
     maxBudgetUsd,
   });
@@ -163,6 +196,7 @@ function normalizeCandidate(entry: LineEntry, repo: string, llm: Llm, maxBudgetU
   if (!output.success) {
     return { ok: false, error: "normalize の LLM の出力が想定した形式ではありません", costUsd: result.costUsd };
   }
+  const landedIsKnowable = typeof candidate.context?.next === "string";
   const observations = output.data.observations
     .filter((item) => item.candidate_id === candidate.id)
     .map(
@@ -176,6 +210,7 @@ function normalizeCandidate(entry: LineEntry, repo: string, llm: Llm, maxBudgetU
         summary: item.summary,
         stated_as_rule: item.stated_as_rule,
         risk_kind: item.risk_kind,
+        landed: landedIsKnowable ? item.landed : "unknown",
         invocations: candidate.invocations ?? null,
         ref: { candidate: candidate.id, session: candidate.ref.session, log: candidate.ref.log },
       }),
