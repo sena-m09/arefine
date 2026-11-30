@@ -634,6 +634,74 @@ describe("arefine run", () => {
 
     expect(() => run()).toThrow(/config\.yaml の書き方が想定と違います。\n {2}budget_usd:/);
   });
+
+  test("リポジトリごとの config.yaml で有効にした観点は、そのリポジトリでだけ動き、ほかのリポジトリの発話は LLM に渡さない", () => {
+    const { repoDir, addCandidates, addCandidatesTo, observations, run } = setup({ config: "refiners: {}\n" });
+    addCandidates("fetch を直接呼ばないで");
+    addCandidatesTo("acme/gadget", "any を使わないで");
+    writeFileSync(join(repoDir, "config.yaml"), "refiners:\n  sample:\n    enabled: true\n");
+
+    const summary = run();
+
+    expect(summary.repos.map(({ repo, dispatch }) => ({ repo, refiners: dispatch.map(({ refiner }) => refiner) }))).toEqual([
+      { repo: "acme/widget", refiners: ["sample"] },
+    ]);
+    expect(observations("acme/gadget")).toEqual([]);
+  });
+
+  test("リポジトリごとの config.yaml で無効にした観点は、そのリポジトリでだけ動かない", () => {
+    const { home, addCandidates, addCandidatesTo, run } = setup();
+    addCandidates("fetch を直接呼ばないで");
+    addCandidatesTo("acme/gadget", "any を使わないで");
+    writeFileSync(join(home, "acme__gadget", "config.yaml"), "refiners:\n  sample:\n    enabled: false\n");
+
+    const summary = run();
+
+    expect(summary.repos.map(({ repo }) => repo)).toEqual(["acme/widget"]);
+  });
+
+  test("観点の設定値は、リポジトリごとの config.yaml に書いた項目だけをユーザー単位の値から置き換えて観点に渡す", () => {
+    const { repoDir, addCandidates, calls, run } = setup({
+      config: "refiners:\n  sample:\n    enabled: true\n    threshold: 3\n    rejudge_after: 5\n",
+    });
+    addCandidates("fetch を直接呼ばないで");
+    writeFileSync(join(repoDir, "config.yaml"), "refiners:\n  sample:\n    threshold: 1\n");
+
+    run();
+
+    expect(calls.filter((call) => call.prompt.includes("観点の設定:")).map((call) => /観点の設定: (.*)/.exec(call.prompt)?.[1])).toEqual([
+      '{"threshold":1,"rejudge_after":5}',
+    ]);
+  });
+
+  test("リポジトリごとの config.yaml で足した自作の観点は、そのリポジトリでだけ読み込む", () => {
+    const { home, repoDir, addCandidates, addCandidatesTo, run } = setup();
+    const extra = join(home, "..", "my-refiners", "extra");
+    mkdirSync(extra, { recursive: true });
+    writeFileSync(join(extra, "refiner.yaml"), "name: extra\ndescription: 自作の観点\ninputs: [claude-session]\ndefault_enabled: true\n");
+    writeFileSync(join(extra, "SKILL.md"), "# 自作の観点\n");
+    addCandidates("fetch を直接呼ばないで");
+    addCandidatesTo("acme/gadget", "any を使わないで");
+    writeFileSync(join(repoDir, "config.yaml"), `custom_refiners:\n  - ${extra}\n`);
+
+    const summary = run();
+
+    expect(
+      summary.repos.map(({ repo, dispatch }) => ({ repo, refiners: dispatch.map(({ refiner }) => refiner).toSorted() })).toSorted((a, b) => a.repo.localeCompare(b.repo)),
+    ).toEqual([
+      { repo: "acme/gadget", refiners: ["sample"] },
+      { repo: "acme/widget", refiners: ["extra", "sample"] },
+    ]);
+  });
+
+  test("リポジトリごとの config.yaml に、実行全体でしか決められない設定を書けば、どの設定かを示して止める", () => {
+    const { repoDir, addCandidates, calls, run } = setup();
+    addCandidates("fetch を直接呼ばないで");
+    writeFileSync(join(repoDir, "config.yaml"), "budget_usd: 5\nrefiners:\n  sample:\n    enabled: true\n");
+
+    expect(() => run()).toThrow(/acme__widget\/config\.yaml の書き方が想定と違います。\n.*budget_usd はユーザー単位の config\.yaml に書いてください/);
+    expect(calls).toEqual([]);
+  });
 });
 
 describe("実行をまたいだ指示のまとまり", () => {
