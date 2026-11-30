@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { loadConfig } from "../config/config.ts";
+import { loadConfig, withRepoConfig } from "../config/config.ts";
 import { UNKNOWN_REPO_DIR, arefineHome } from "../config/paths.ts";
 import type { Llm } from "../llm/claude.ts";
 import { Budget } from "./budget.ts";
@@ -51,29 +51,28 @@ export function run(env: NodeJS.ProcessEnv, options: RunOptions): RunSummary {
   const collected = collect(env);
   const home = arefineHome(env);
   const config = loadConfig(home);
-  const { refiners, missing } = enabledRefiners(config, options.builtinRefinersDir ?? BUILTIN_REFINERS_DIR);
   const budget = new Budget(config.budget_usd);
+  const all = listRepoDirs(home);
+  const matched = options.repo === undefined ? all : all.filter(({ repo }) => repo === options.repo);
+  const targets = matched.map((target) => ({
+    ...target,
+    ...enabledRefiners(withRepoConfig(config, target.dir), options.builtinRefinersDir ?? BUILTIN_REFINERS_DIR),
+  }));
   const summary = (repos: RepoRun[], repoNotFound: RunSummary["repoNotFound"] = null): RunSummary => ({
     collected,
-    refiners: refiners.map((refiner) => refiner.name),
-    missing,
+    refiners: [...new Set(targets.flatMap(({ refiners }) => refiners.map((refiner) => refiner.name)))].toSorted(),
+    missing: [...new Set(targets.flatMap(({ missing }) => missing))].toSorted(),
     repos,
     spentUsd: budget.spentUsd,
     budgetUsd: budget.limitUsd,
     repoNotFound,
   });
-  if (refiners.length === 0) {
-    return summary([]);
-  }
-
-  const all = listRepoDirs(home);
-  const targets = options.repo === undefined ? all : all.filter(({ repo }) => repo === options.repo);
   if (options.repo !== undefined && targets.length === 0) {
     return summary([], { requested: options.repo, known: all.map(({ repo }) => repo).toSorted() });
   }
 
   const repos: RepoRun[] = [];
-  for (const { dir, repo } of targets) {
+  for (const { dir, repo, refiners } of targets.filter((target) => target.refiners.length > 0)) {
     const normalized = normalizeRepo(dir, repo, options.llm, budget, (done, total) =>
       notify({ phase: "normalize", repo, done, total }),
     );

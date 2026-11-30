@@ -162,25 +162,25 @@ function printAck(repo: string | null): void {
 
 function printRun(summary: RunSummary, scheduled: boolean): void {
   printCollected(summary.collected);
-  for (const name of summary.missing) {
-    process.stderr.write(`config.yaml で有効にした観点 ${name} が見つかりません。名前と custom_refiners を確認してください。\n`);
-  }
-  if (summary.refiners.length === 0) {
-    process.stdout.write(
-      `有効な観点がないため、ここで止めました。\n${configFile(arefineHome(process.env))} で観点を有効にしてください（例: refiners: { lint: { enabled: true } }）。\n`,
-    );
-    if (scheduled) {
-      process.stderr.write("定期実行で何もできなかったため、失敗として終わります。観点を有効にするか、定期実行をやめてください。\n");
-      process.exitCode = 1;
-    }
-    return;
-  }
   if (summary.repoNotFound !== null) {
     const { requested, known } = summary.repoNotFound;
     process.stderr.write(
       `${requested} での会話が見つかりません。git remote の origin と同じ owner/name で指定してください。\n会話が見つかっているリポジトリ:\n${known.map((name) => `  ${name}`).join("\n")}\n`,
     );
     process.exitCode = 1;
+    return;
+  }
+  for (const name of summary.missing) {
+    process.stderr.write(`config.yaml で有効にした観点 ${name} が見つかりません。名前と custom_refiners を確認してください。\n`);
+  }
+  if (summary.refiners.length === 0) {
+    process.stdout.write(
+      `有効な観点がないため、ここで止めました。\n${configFile(home)} で観点を有効にしてください（例: refiners: { lint: { enabled: true } }）。\n一部のリポジトリでだけ有効にするなら、${configFile(repoDir(home, "<owner>/<name>"))} に書きます。\n`,
+    );
+    if (scheduled) {
+      process.stderr.write("定期実行で何もできなかったため、失敗として終わります。観点を有効にするか、定期実行をやめてください。\n");
+      process.exitCode = 1;
+    }
     return;
   }
 

@@ -35,11 +35,39 @@ export function configFile(home: string): string {
   return join(home, "config.yaml");
 }
 
+const RepoConfig = z.strictObject(
+  {
+    refiners: Config.shape.refiners,
+    custom_refiners: Config.shape.custom_refiners,
+  },
+  {
+    error: (issue) =>
+      issue.code === "unrecognized_keys"
+        ? `リポジトリごとの config.yaml には refiners と custom_refiners だけを書けます。${issue.keys.join("・")} はユーザー単位の config.yaml に書いてください`
+        : undefined,
+  },
+);
+
 export function loadConfig(home: string): Config {
   const file = configFile(home);
   const config = existsSync(file) ? readYaml(file, Config) : Config.parse({});
+  return { ...config, custom_refiners: config.custom_refiners.map(expandHome) };
+}
+
+export function withRepoConfig(config: Config, repoDir: string): Config {
+  const file = configFile(repoDir);
+  if (!existsSync(file)) {
+    return config;
+  }
+  const repo = readYaml(file, RepoConfig);
+  const names = [...new Set([...Object.keys(config.refiners), ...Object.keys(repo.refiners)])];
   return {
     ...config,
-    custom_refiners: config.custom_refiners.map((dir) => (dir.startsWith("~/") ? join(homedir(), dir.slice(2)) : dir)),
+    refiners: Object.fromEntries(names.map((name) => [name, { ...config.refiners[name], ...repo.refiners[name] }])),
+    custom_refiners: [...new Set([...config.custom_refiners, ...repo.custom_refiners.map(expandHome)])],
   };
+}
+
+function expandHome(dir: string): string {
+  return dir.startsWith("~/") ? join(homedir(), dir.slice(2)) : dir;
 }
