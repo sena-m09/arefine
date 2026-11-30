@@ -8,13 +8,16 @@ import { BUILTIN_REFINERS_DIR } from "../src/pipeline/refiners.ts";
 import { run } from "../src/pipeline/run.ts";
 import type { RunOptions, RunProgress } from "../src/pipeline/run.ts";
 
-const PromptCandidates = z.array(z.object({ id: z.string(), text: z.string() }));
+const PromptCandidates = z.array(
+  z.object({ id: z.string(), text: z.string(), context: z.object({ next: z.string().nullable() }).nullable() }),
+);
 const ObservationLine = z.object({
   id: z.string(),
   summary: z.string(),
   source: z.string(),
   stated_as_rule: z.boolean(),
   risk_kind: z.string().nullable(),
+  landed: z.string(),
   invocations: z.unknown().optional(),
 });
 
@@ -65,6 +68,7 @@ function setup(options: { config?: string; costUsd?: number } = {}) {
               summary: candidate.text,
               stated_as_rule: candidate.text.startsWith("今後は"),
               risk_kind: candidate.text.includes("force push") ? "data-loss" : null,
+              landed: candidate.context?.next?.includes("まだ") === true ? "no" : "yes",
             })),
         },
       };
@@ -175,6 +179,7 @@ const RefinerObservation = z.object({
   summary: z.string(),
   stated_as_rule: z.boolean(),
   risk_kind: z.string().nullable(),
+  landed: z.string(),
   invocations: z.unknown().optional(),
 });
 type RefinerInput = { groups: z.infer<typeof RefinerGroup>[]; observations: z.infer<typeof RefinerObservation>[] };
@@ -351,7 +356,106 @@ describe("arefine run", () => {
     ]);
   });
 
-  test("印を持たない以前の observation も、言い切っておらず取り返しのつく指示として観点に渡す", () => {
+  test("発話の前後のやり取りを LLM に渡し、記録のない以前の候補には前後がないことを伝える", () => {
+    const { repoDir, addCandidates, calls, run } = setup();
+    addCandidates("any を使わないで");
+    writeFileSync(
+      join(repoDir, "candidates.jsonl"),
+      `${JSON.stringify({
+        id: "c-context",
+        kind: "prompt",
+        at: "2026-11-01T10:00:00.000Z",
+        source: "claude-session",
+        repo: "acme/widget",
+        cwd: "/home/user/example",
+        text: "待って",
+        ref: { session: "s-1", log: "/home/user/.claude/projects/example/s-1.jsonl" },
+        context: {
+          before: "feature/login を push し直します。",
+          commands: ["git push --force origin feature/login"],
+          after: "force push を取りやめました。",
+          next: "テストも直して",
+        },
+      })}\n`,
+      { flag: "a" },
+    );
+
+    run();
+
+    expect(calls.filter(isNormalize).map((call): unknown => JSON.parse(call.prompt))).toEqual([
+      [{ id: "c-any を使わないで", kind: "prompt", text: "any を使わないで", context: null }],
+      [
+        {
+          id: "c-context",
+          kind: "prompt",
+          text: "待って",
+          context: {
+            before: "feature/login を push し直します。",
+            commands: ["git push --force origin feature/login"],
+            after: "force push を取りやめました。",
+            next: "テストも直して",
+          },
+        },
+      ],
+    ]);
+  });
+
+  test("訂正が通ったかを observation に残し、次の発話がない候補・AI が返事をする前に人が送り直した候補・前後の記録がない候補は分からないとする", () => {
+    const { repoDir, addCandidates, observations, run } = setup();
+    addCandidates("fetch を直接呼ばないで");
+    const candidate = {
+      kind: "prompt",
+      at: "2026-11-01T10:00:00.000Z",
+      source: "claude-session",
+      repo: "acme/widget",
+      cwd: "/home/user/example",
+      ref: { session: "s-1", log: "/home/user/.claude/projects/example/s-1.jsonl" },
+    };
+    writeFileSync(
+      join(repoDir, "candidates.jsonl"),
+      [
+        {
+          ...candidate,
+          id: "c-landed",
+          text: "any を使わないで",
+          context: { before: "型を any にしました。", commands: [], after: "unknown に直しました。", next: "次は一覧画面" },
+        },
+        {
+          ...candidate,
+          id: "c-repeated",
+          text: "enum を使わないで",
+          context: { before: "enum で定義しました。", commands: [], after: "直しました。", next: "まだ enum が残ってる" },
+        },
+        {
+          ...candidate,
+          id: "c-last",
+          text: "namespace を使わないで",
+          context: { before: "namespace でまとめました。", commands: [], after: "直しました。", next: null },
+        },
+        {
+          ...candidate,
+          id: "c-resent",
+          text: "var を使わないで",
+          context: { before: "var で宣言しました。", commands: [], after: "", next: "var を使わないで。const にして" },
+        },
+      ]
+        .map((line) => `${JSON.stringify(line)}\n`)
+        .join(""),
+      { flag: "a" },
+    );
+
+    run();
+
+    expect(observations().map(({ summary, landed }) => ({ summary, landed }))).toEqual([
+      { summary: "fetch を直接呼ばないで", landed: "unknown" },
+      { summary: "any を使わないで", landed: "yes" },
+      { summary: "enum を使わないで", landed: "no" },
+      { summary: "namespace を使わないで", landed: "unknown" },
+      { summary: "var を使わないで", landed: "unknown" },
+    ]);
+  });
+
+  test("印を持たない以前の observation も、言い切っておらず取り返しのつく、通ったか分からない指示として観点に渡す", () => {
     const { repoDir, addCandidates, refinerInputs, readReport, run } = setup();
     addCandidates("ありがとう");
     const observation = {
@@ -367,7 +471,7 @@ describe("arefine run", () => {
       join(repoDir, "observations.jsonl"),
       [
         { ...observation, id: "obs_old_1" },
-        { ...observation, id: "obs_new_1", stated_as_rule: true, risk_kind: "outbound" },
+        { ...observation, id: "obs_new_1", stated_as_rule: true, risk_kind: "outbound", landed: "no" },
       ]
         .map((line) => `${JSON.stringify(line)}\n`)
         .join(""),
@@ -378,10 +482,10 @@ describe("arefine run", () => {
     expect(
       refinerInputs()
         .at(-1)
-        ?.observations.map(({ stated_as_rule, risk_kind }) => ({ stated_as_rule, risk_kind })),
+        ?.observations.map(({ stated_as_rule, risk_kind, landed }) => ({ stated_as_rule, risk_kind, landed })),
     ).toEqual([
-      { stated_as_rule: false, risk_kind: null },
-      { stated_as_rule: true, risk_kind: "outbound" },
+      { stated_as_rule: false, risk_kind: null, landed: "unknown" },
+      { stated_as_rule: true, risk_kind: "outbound", landed: "no" },
     ]);
     expect(readReport("2026-11-06.md")).toContain("`obs_old_1`");
   });
