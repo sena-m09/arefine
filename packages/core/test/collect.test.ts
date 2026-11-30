@@ -153,4 +153,50 @@ describe("arefine collect", () => {
     expect(() => collect(env)).toThrow("cursors.json を読めません");
     expect(candidateTexts("acme__widget")).toEqual(["1つ目"]);
   });
+
+  test("ほかのリポジトリの config.yaml の include_repos に書いたリポジトリの発話は、元のリポジトリ名を残してまとめ先に保存する", () => {
+    const { home, env, log, repoCwd } = setup();
+    mkdirSync(join(home, "acme__workspace"), { recursive: true });
+    writeFileSync(join(home, "acme__workspace", "config.yaml"), "include_repos:\n  - acme/widget\n");
+    appendFileSync(log, human("fetch を直接呼ばないで", repoCwd));
+
+    collect(env);
+
+    expect(
+      readFileSync(join(home, "acme__workspace", "candidates.jsonl"), "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => Candidate.extend({ repo: z.string() }).parse(JSON.parse(line))),
+    ).toEqual([{ text: "fetch を直接呼ばないで", repo: "acme/widget" }]);
+  });
+
+  test("include_repos に書く前に取り出した発話は、次の collect でまとめ先に一度だけ書き写す", () => {
+    const { home, env, log, repoCwd, candidateTexts } = setup();
+    appendFileSync(log, human("1つ目", repoCwd));
+    collect(env);
+    mkdirSync(join(home, "acme__workspace"), { recursive: true });
+    writeFileSync(join(home, "acme__workspace", "config.yaml"), "include_repos:\n  - acme/widget\n");
+    appendFileSync(log, human("2つ目", repoCwd));
+
+    const first = collect(env);
+    const second = collect(env);
+
+    expect(candidateTexts("acme__workspace")).toEqual(["1つ目", "2つ目"]);
+    expect([first, second].map(({ candidates, moved }) => ({ candidates, moved }))).toEqual([
+      { candidates: 1, moved: 1 },
+      { candidates: 0, moved: 0 },
+    ]);
+  });
+
+  test("同じリポジトリを 2 つの config.yaml の include_repos に書くと、両方のファイルを示して止める", () => {
+    const { home, env } = setup();
+    for (const hub of ["acme__workspace", "acme__sandbox"]) {
+      mkdirSync(join(home, hub), { recursive: true });
+      writeFileSync(join(home, hub, "config.yaml"), "include_repos:\n  - acme/widget\n");
+    }
+
+    expect(() => collect(env)).toThrow(
+      /acme\/widget が、複数の config\.yaml の include_repos に書かれています。[\s\S]*acme__sandbox\/config\.yaml[\s\S]*acme__workspace\/config\.yaml/,
+    );
+  });
 });

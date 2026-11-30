@@ -41,6 +41,19 @@ refiners:
 
 一部のリポジトリでだけ観点を動かしたいときは、`~/.arefine/<owner>__<repo>/config.yaml` に同じ形で書きます。ここに書いた観点の設定は、そのリポジトリでだけ `~/.arefine/config.yaml` の値を置き換えます。`custom_refiners` に書いた自作の観点は、そのリポジトリでだけ読み込みます。観点が1つも有効でないリポジトリは、発話を LLM に渡さないので費用がかかりません。
 
+作業用のリポジトリの下に別のリポジトリをチェックアウトして作業しているなら、作業用のリポジトリの config.yaml に `include_repos` を書くと、下のリポジトリの指示もまとめて数え、提案を作業用のリポジトリのレポートに出します。`checkout` には作業用のリポジトリのチェックアウトの場所を書きます。観点は、そこにある CLAUDE.md やリンターの設定を読みます。
+
+```yaml
+# ~/.arefine/acme__workspace/config.yaml
+refiners:
+  lint:
+    enabled: true
+include_repos:
+  - acme/app
+  - acme/api
+checkout: ~/works/acme-workspace
+```
+
 `arefine run` を実行すると、セッションログの新しい分を読み、提案を `~/.arefine/<owner>__<repo>/reports/<日付>.md` に書きます。
 
 発話は1件ずつ LLM で判定するので、初めて実行するときは、たまっているセッションログの分だけ時間と費用がかかります。1回の実行で使う金額の上限は既定で1ドルで、発話 220〜330 件ほどを 15〜22 分で処理します。上限に達したら残りは次の実行に回り、続きから処理します。レポートが出るのは、そのリポジトリの発話を処理し終えた実行からです。早く出したいときは、`arefine run` を繰り返すか、config.yaml で上限を一時的に上げてください。`--repo owner/name` を付けると、そのリポジトリだけを先に処理できます。

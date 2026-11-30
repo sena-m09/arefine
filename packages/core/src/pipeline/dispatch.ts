@@ -64,6 +64,7 @@ export function dispatchRepo(
   llm: Llm,
   budget: Budget,
   now: Date,
+  checkout: string | null,
   onStart: (observations: number) => void = () => {},
 ): DispatchResult {
   const file = observationsFile(dir);
@@ -141,7 +142,7 @@ export function dispatchRepo(
     return { ...failed, error: null };
   }
 
-  const cwd = added.toReversed().find(({ observation }) => existsSync(observation.cwd))?.observation.cwd;
+  const cwd = checkout ?? added.toReversed().find(({ observation }) => existsSync(observation.cwd))?.observation.cwd;
   const addedTo = Map.groupBy(added, ({ group }) => group);
   const result = llm({
     system: `${refiner.skill}\n\n${CONTRACT}`,

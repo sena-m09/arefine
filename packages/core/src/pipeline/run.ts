@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { loadConfig, withRepoConfig } from "../config/config.ts";
+import { includedRepos, loadConfig, readRepoConfig, withRepoConfig } from "../config/config.ts";
 import { UNKNOWN_REPO_DIR, arefineHome } from "../config/paths.ts";
 import type { Llm } from "../llm/claude.ts";
 import { Budget } from "./budget.ts";
@@ -52,12 +52,18 @@ export function run(env: NodeJS.ProcessEnv, options: RunOptions): RunSummary {
   const home = arefineHome(env);
   const config = loadConfig(home);
   const budget = new Budget(config.budget_usd);
-  const all = listRepoDirs(home);
-  const matched = options.repo === undefined ? all : all.filter(({ repo }) => repo === options.repo);
-  const targets = matched.map((target) => ({
-    ...target,
-    ...enabledRefiners(withRepoConfig(config, target.dir), options.builtinRefinersDir ?? BUILTIN_REFINERS_DIR),
-  }));
+  const hubOf = includedRepos(home);
+  const all = listRepoDirs(home).filter(({ repo }) => !hubOf.has(repo));
+  const requested = options.repo === undefined ? undefined : (hubOf.get(options.repo) ?? options.repo);
+  const matched = requested === undefined ? all : all.filter(({ repo }) => repo === requested);
+  const targets = matched.map((target) => {
+    const repoConfig = readRepoConfig(target.dir);
+    return {
+      ...target,
+      checkout: repoConfig.checkout,
+      ...enabledRefiners(withRepoConfig(config, repoConfig), options.builtinRefinersDir ?? BUILTIN_REFINERS_DIR),
+    };
+  });
   const summary = (repos: RepoRun[], repoNotFound: RunSummary["repoNotFound"] = null): RunSummary => ({
     collected,
     refiners: [...new Set(targets.flatMap(({ refiners }) => refiners.map((refiner) => refiner.name)))].toSorted(),
@@ -72,13 +78,13 @@ export function run(env: NodeJS.ProcessEnv, options: RunOptions): RunSummary {
   }
 
   const repos: RepoRun[] = [];
-  for (const { dir, repo, refiners } of targets.filter((target) => target.refiners.length > 0)) {
+  for (const { dir, repo, checkout, refiners } of targets.filter((target) => target.refiners.length > 0)) {
     const normalized = normalizeRepo(dir, repo, options.llm, budget, (done, total) =>
       notify({ phase: "normalize", repo, done, total }),
     );
     const dispatched = refiners.map((refiner) => ({
       refiner: refiner.name,
-      ...dispatchRepo(dir, repo, refiner, options.llm, budget, options.now, (observations) =>
+      ...dispatchRepo(dir, repo, refiner, options.llm, budget, options.now, checkout, (observations) =>
         notify({ phase: "dispatch", repo, refiner: refiner.name, observations }),
       ),
     }));
