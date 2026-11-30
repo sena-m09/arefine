@@ -400,7 +400,7 @@ describe("arefine run", () => {
     ]);
   });
 
-  test("訂正が通ったかを observation に残し、次の発話がない候補と前後の記録がない候補は分からないとする", () => {
+  test("訂正が通ったかを observation に残し、次の発話がない候補・AI が返事をする前に人が送り直した候補・前後の記録がない候補は分からないとする", () => {
     const { repoDir, addCandidates, observations, run } = setup();
     addCandidates("fetch を直接呼ばないで");
     const candidate = {
@@ -432,6 +432,12 @@ describe("arefine run", () => {
           text: "namespace を使わないで",
           context: { before: "namespace でまとめました。", commands: [], after: "直しました。", next: null },
         },
+        {
+          ...candidate,
+          id: "c-resent",
+          text: "var を使わないで",
+          context: { before: "var で宣言しました。", commands: [], after: "", next: "var を使わないで。const にして" },
+        },
       ]
         .map((line) => `${JSON.stringify(line)}\n`)
         .join(""),
@@ -445,6 +451,7 @@ describe("arefine run", () => {
       { summary: "any を使わないで", landed: "yes" },
       { summary: "enum を使わないで", landed: "no" },
       { summary: "namespace を使わないで", landed: "unknown" },
+      { summary: "var を使わないで", landed: "unknown" },
     ]);
   });
 

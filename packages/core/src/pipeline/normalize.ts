@@ -196,7 +196,7 @@ function normalizeCandidate(entry: LineEntry, repo: string, llm: Llm, maxBudgetU
   if (!output.success) {
     return { ok: false, error: "normalize の LLM の出力が想定した形式ではありません", costUsd: result.costUsd };
   }
-  const landedIsKnowable = typeof candidate.context?.next === "string";
+  const landedIsKnowable = typeof candidate.context?.next === "string" && candidate.context.after.trim() !== "";
   const observations = output.data.observations
     .filter((item) => item.candidate_id === candidate.id)
     .map(
