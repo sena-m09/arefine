@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
@@ -39,14 +39,22 @@ const RepoConfig = z.strictObject(
   {
     refiners: Config.shape.refiners,
     custom_refiners: Config.shape.custom_refiners,
+    include_repos: z.array(z.string().regex(/^[^/\s]+\/[^/\s]+$/, "owner/name の形で書いてください")).default([]),
+    checkout: z
+      .string()
+      .transform(expandHome)
+      .refine(existsSync, "フォルダが見つかりません。観点に読ませるチェックアウトの場所を書いてください")
+      .nullable()
+      .default(null),
   },
   {
     error: (issue) =>
       issue.code === "unrecognized_keys"
-        ? `リポジトリごとの config.yaml には refiners と custom_refiners だけを書けます。${issue.keys.join("・")} はユーザー単位の config.yaml に書いてください`
+        ? `リポジトリごとの config.yaml には refiners・custom_refiners・include_repos・checkout だけを書けます。${issue.keys.join("・")} はユーザー単位の config.yaml に書いてください`
         : undefined,
   },
 );
+export type RepoConfig = z.infer<typeof RepoConfig>;
 
 export function loadConfig(home: string): Config {
   const file = configFile(home);
@@ -54,12 +62,35 @@ export function loadConfig(home: string): Config {
   return { ...config, custom_refiners: config.custom_refiners.map(expandHome) };
 }
 
-export function withRepoConfig(config: Config, repoDir: string): Config {
+export function readRepoConfig(repoDir: string): RepoConfig {
   const file = configFile(repoDir);
-  if (!existsSync(file)) {
-    return config;
+  return existsSync(file) ? readYaml(file, RepoConfig) : RepoConfig.parse({});
+}
+
+export function includedRepos(home: string): Map<string, string> {
+  const hubs = existsSync(home)
+    ? readdirSync(home, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory() && existsSync(configFile(join(home, entry.name))))
+        .map((entry) => ({
+          hub: entry.name.replace("__", "/"),
+          file: configFile(join(home, entry.name)),
+          include: readRepoConfig(join(home, entry.name)).include_repos,
+        }))
+    : [];
+  const pairs = hubs.flatMap(({ hub, file, include }) => include.map((repo) => ({ repo, hub, file })));
+  for (const [repo, claims] of Map.groupBy(pairs, ({ repo }) => repo)) {
+    if (claims.length > 1) {
+      throw new Error(`${repo} が、複数の config.yaml の include_repos に書かれています。まとめ先は 1 つにしてください。\n${claims.map(({ file }) => `  ${file}`).join("\n")}`);
+    }
   }
-  const repo = readYaml(file, RepoConfig);
+  const chained = pairs.find(({ repo }) => hubs.some(({ hub, include }) => hub === repo && include.length > 0));
+  if (chained !== undefined) {
+    throw new Error(`${chained.repo} は、ほかのリポジトリをまとめているので、${chained.file} の include_repos には書けません。`);
+  }
+  return new Map(pairs.map(({ repo, hub }) => [repo, hub]));
+}
+
+export function withRepoConfig(config: Config, repo: RepoConfig): Config {
   const names = [...new Set([...Object.keys(config.refiners), ...Object.keys(repo.refiners)])];
   return {
     ...config,

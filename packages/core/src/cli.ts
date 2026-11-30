@@ -125,8 +125,11 @@ function printSchedule(): void {
 `);
 }
 
-function printCollected({ logs, candidates, unreadable }: CollectSummary): void {
+function printCollected({ logs, candidates, moved, unreadable }: CollectSummary): void {
   process.stdout.write(`${logs} 件のセッションログから ${candidates} 件の発話を取り出しました。\n`);
+  if (moved > 0) {
+    process.stdout.write(`include_repos に書いたリポジトリで以前に取り出した発話 ${moved} 件を、まとめ先に書き写しました。\n`);
+  }
   if (unreadable > 0) {
     process.stderr.write(
       `人間の発話のうち ${unreadable} 件は形式を読めず、取り出していません。\nClaude Code のログ形式が変わった可能性があります。sources/claude-code.ts のスキーマを確認してください。\n`,

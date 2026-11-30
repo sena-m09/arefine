@@ -1,6 +1,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
+import { includedRepos } from "../config/config.ts";
 import { arefineHome, repoDir } from "../config/paths.ts";
 import { claudeProjectsDir, listSessionLogs, readSessionLog } from "../sources/claude-code.ts";
 import type { InstructionFile, TurnContext, Utterance, UtteranceKind } from "../sources/claude-code.ts";
@@ -36,6 +37,7 @@ type Cursors = z.infer<typeof Cursors>;
 export type CollectSummary = {
   logs: number;
   candidates: number;
+  moved: number;
   unreadable: number;
 };
 
@@ -66,9 +68,14 @@ export function collect(env: NodeJS.ProcessEnv, now: Date = new Date()): Collect
   const candidates = utterances.map(({ utterance, log }) =>
     toCandidate(utterance, log, repoByCwd.get(utterance.cwd) ?? null),
   );
+  const hubOf = includedRepos(home);
+  const collectedBeforeIncluded = [...hubOf.keys()].flatMap((repo) => readCandidates(join(repoDir(home, repo), "candidates.jsonl")));
+  const movedIds = new Set(collectedBeforeIncluded.map((candidate) => candidate.id));
 
   const written: Candidate[] = [];
-  for (const [dir, group] of Map.groupBy(candidates, (candidate) => repoDir(home, candidate.repo))) {
+  for (const [dir, group] of Map.groupBy([...collectedBeforeIncluded, ...candidates], (candidate) =>
+    repoDir(home, candidate.repo === null ? null : (hubOf.get(candidate.repo) ?? candidate.repo)),
+  )) {
     const fresh = unseen(dir, group);
     mkdirSync(dir, { recursive: true });
     appendFileSync(join(dir, "candidates.jsonl"), fresh.map((candidate) => `${JSON.stringify(candidate)}\n`).join(""));
@@ -81,14 +88,14 @@ export function collect(env: NodeJS.ProcessEnv, now: Date = new Date()): Collect
 
   return {
     logs: deltas.length,
-    candidates: written.length,
+    candidates: written.filter((candidate) => !movedIds.has(candidate.id)).length,
+    moved: written.filter((candidate) => movedIds.has(candidate.id)).length,
     unreadable: deltas.reduce((sum, delta) => sum + delta.unreadable, 0),
   };
 }
 
-function unseen(dir: string, group: Candidate[]): Candidate[] {
-  const file = join(dir, "candidates.jsonl");
-  const existing = existsSync(file)
+function readCandidates(file: string): Candidate[] {
+  return existsSync(file)
     ? readFileSync(file, "utf8")
         .split("\n")
         .flatMap((line) => {
@@ -96,7 +103,10 @@ function unseen(dir: string, group: Candidate[]): Candidate[] {
           return candidate.success ? [candidate.data] : [];
         })
     : [];
-  const seen = new Set(existing.flatMap(sameUtteranceKeys));
+}
+
+function unseen(dir: string, group: Candidate[]): Candidate[] {
+  const seen = new Set(readCandidates(join(dir, "candidates.jsonl")).flatMap(sameUtteranceKeys));
   return group.filter((candidate) => {
     const keys = sameUtteranceKeys(candidate);
     if (keys.some((key) => seen.has(key))) {

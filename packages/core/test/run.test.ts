@@ -694,6 +694,52 @@ describe("arefine run", () => {
     ]);
   });
 
+  test("include_repos でまとめたリポジトリの発話は、まとめ先の修正指示として数え、元のリポジトリでは処理しない", () => {
+    const { home, addCandidatesTo, observations, run } = setup();
+    addCandidatesTo("acme/workspace", "fetch を直接呼ばないで");
+    addCandidatesTo("acme/app", "any を使わないで");
+    writeFileSync(join(home, "acme__workspace", "config.yaml"), "include_repos:\n  - acme/app\n");
+
+    const summary = run();
+
+    expect(summary.repos.map(({ repo }) => repo)).toEqual(["acme/workspace"]);
+    expect(observations("acme/workspace").map(({ summary: text }) => text)).toEqual(["fetch を直接呼ばないで", "any を使わないで"]);
+    expect(observations("acme/app")).toEqual([]);
+  });
+
+  test("include_repos でまとめたリポジトリを --repo に指定すると、まとめ先を処理する", () => {
+    const { home, addCandidatesTo, run } = setup();
+    addCandidatesTo("acme/workspace", "fetch を直接呼ばないで");
+    writeFileSync(join(home, "acme__workspace", "config.yaml"), "include_repos:\n  - acme/app\n");
+
+    const summary = run({ repo: "acme/app" });
+
+    expect(summary.repos.map(({ repo }) => repo)).toEqual(["acme/workspace"]);
+  });
+
+  test("リポジトリごとの config.yaml に checkout を書くと、観点にはそのフォルダを作業フォルダとして読ませる", () => {
+    const { home, repoDir, addCandidates, calls, run } = setup();
+    const checkout = join(home, "..", "acme-workspace");
+    mkdirSync(checkout);
+    addCandidates("fetch を直接呼ばないで");
+    writeFileSync(join(repoDir, "config.yaml"), `checkout: ${checkout}\n`);
+
+    run();
+
+    expect(
+      calls.filter((call) => call.prompt.includes("作業フォルダ:")).map((call) => ({ cwd: call.cwd, line: /作業フォルダ: (.*)/.exec(call.prompt)?.[1] })),
+    ).toEqual([{ cwd: checkout, line: checkout }]);
+  });
+
+  test("リポジトリごとの config.yaml の checkout のフォルダがなければ、どの項目かを示して止める", () => {
+    const { repoDir, addCandidates, calls, run } = setup();
+    addCandidates("fetch を直接呼ばないで");
+    writeFileSync(join(repoDir, "config.yaml"), "checkout: /home/user/no-such-folder\n");
+
+    expect(() => run()).toThrow(/acme__widget\/config\.yaml の書き方が想定と違います。\n {2}checkout: フォルダが見つかりません/);
+    expect(calls).toEqual([]);
+  });
+
   test("リポジトリごとの config.yaml に、実行全体でしか決められない設定を書けば、どの設定かを示して止める", () => {
     const { repoDir, addCandidates, calls, run } = setup();
     addCandidates("fetch を直接呼ばないで");
