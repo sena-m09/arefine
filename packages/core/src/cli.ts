@@ -173,12 +173,16 @@ function printRun(summary: RunSummary, scheduled: boolean): void {
     process.exitCode = 1;
     return;
   }
-  for (const name of summary.missing) {
-    process.stderr.write(`config.yaml で有効にした観点 ${name} が見つかりません。名前と custom_refiners を確認してください。\n`);
+  for (const { name, renamedTo } of summary.missing) {
+    process.stderr.write(
+      renamedTo === null
+        ? `config.yaml で有効にした観点 ${name} が見つかりません。名前と custom_refiners を確認してください。\n`
+        : `観点 ${name} は ${renamedTo} に名前が変わりました。config.yaml の ${name} を ${renamedTo} に書き換えてください。\n`,
+    );
   }
   if (summary.refiners.length === 0) {
     process.stdout.write(
-      `有効な観点がないため、ここで止めました。\n${configFile(home)} で観点を有効にしてください（例: refiners: { lint: { enabled: true } }）。\n一部のリポジトリでだけ有効にするなら、${configFile(repoDir(home, "<owner>/<name>"))} に書きます。\n`,
+      `有効な観点がないため、ここで止めました。\n${configFile(home)} で観点を有効にしてください（例: refiners: { prevent: { enabled: true } }）。\n一部のリポジトリでだけ有効にするなら、${configFile(repoDir(home, "<owner>/<name>"))} に書きます。\n`,
     );
     if (scheduled) {
       process.stderr.write("定期実行で何もできなかったため、失敗として終わります。観点を有効にするか、定期実行をやめてください。\n");
