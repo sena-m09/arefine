@@ -13,6 +13,7 @@ const RefinerManifest = z.object({
   description: z.string(),
   inputs: z.array(Source).min(1),
   default_enabled: z.boolean(),
+  former_names: z.array(z.string()).default([]),
 });
 
 export type Refiner = z.infer<typeof RefinerManifest> & {
@@ -21,9 +22,11 @@ export type Refiner = z.infer<typeof RefinerManifest> & {
   settings: Record<string, unknown>;
 };
 
+export type MissingRefiner = { name: string; renamedTo: string | null };
+
 export type EnabledRefiners = {
   refiners: Refiner[];
-  missing: string[];
+  missing: MissingRefiner[];
 };
 
 export function enabledRefiners(config: Config, builtinDir: string = BUILTIN_REFINERS_DIR): EnabledRefiners {
@@ -37,7 +40,7 @@ export function enabledRefiners(config: Config, builtinDir: string = BUILTIN_REF
     });
   const missing = Object.entries(config.refiners)
     .filter(([name, settings]) => settings.enabled === true && !names.has(name))
-    .map(([name]) => name);
+    .map(([name]) => ({ name, renamedTo: all.find((refiner) => refiner.former_names.includes(name))?.name ?? null }));
   return { refiners, missing };
 }
 

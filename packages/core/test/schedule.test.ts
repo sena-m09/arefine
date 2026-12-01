@@ -127,7 +127,7 @@ describe("arefine schedule", () => {
 
 describe("定期実行が失敗したときの通知", () => {
   test("Node が見つからないなど run が失敗したら、ログのパスを入れて通知し、失敗の終了コードを launchd に返す", () => {
-    const { arefine, home, programArguments, launch, notification } = setup("refiners:\n  lint:\n    enabled: true\n");
+    const { arefine, home, programArguments, launch, notification } = setup("refiners:\n  prevent:\n    enabled: true\n");
     arefine("schedule");
     const [sh = "", flag = "", script = "", , ...rest] = programArguments();
 

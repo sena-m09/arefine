@@ -1,0 +1,5 @@
+name: prevent
+description: 繰り返し出ている修正指示ごとに、同じ訂正を二度させないためにいちばん合う手段を選んで提案する
+inputs: [claude-session, codex-session, self-review]
+default_enabled: false
+former_names: [lint]

@@ -12,6 +12,7 @@ import { normalizeRepo } from "./normalize.ts";
 import { observationsFile } from "./observation.ts";
 import type { NormalizeResult } from "./normalize.ts";
 import { BUILTIN_REFINERS_DIR, enabledRefiners } from "./refiners.ts";
+import type { MissingRefiner } from "./refiners.ts";
 import { writeRegistry } from "./registry.ts";
 import { writeReport } from "./report.ts";
 
@@ -25,7 +26,7 @@ export type RepoRun = {
 export type RunSummary = {
   collected: CollectSummary;
   refiners: string[];
-  missing: string[];
+  missing: MissingRefiner[];
   repos: RepoRun[];
   spentUsd: number;
   budgetUsd: number;
@@ -67,7 +68,9 @@ export function run(env: NodeJS.ProcessEnv, options: RunOptions): RunSummary {
   const summary = (repos: RepoRun[], repoNotFound: RunSummary["repoNotFound"] = null): RunSummary => ({
     collected,
     refiners: [...new Set(targets.flatMap(({ refiners }) => refiners.map((refiner) => refiner.name)))].toSorted(),
-    missing: [...new Set(targets.flatMap(({ missing }) => missing))].toSorted(),
+    missing: [...new Map(targets.flatMap(({ missing }) => missing).map((entry) => [entry.name, entry])).values()].toSorted((a, b) =>
+      a.name.localeCompare(b.name),
+    ),
     repos,
     spentUsd: budget.spentUsd,
     budgetUsd: budget.limitUsd,

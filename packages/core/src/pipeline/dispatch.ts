@@ -16,7 +16,7 @@ const READ_ONLY_TOOLS = ["Read", "Grep", "Glob"];
 const CONTRACT = `## aRefine から渡すものと返してほしいもの
 
 入力には、対象のリポジトリ名、作業フォルダ、この観点の設定、指示のまとまり、今回まとまりに入った observation の一覧が入っています。
-observation は、人間が AI に出した修正指示を 1 件ずつまとめたもので、group は入ったまとまりの id です。
+observation は、人間が AI に出した修正指示を 1 件ずつまとめたもので、group は入ったまとまりの id、cwd はその指示が出たときの作業フォルダです。
 stated_as_rule が true の observation は、人間が「今後は」「必ず」のように、これから先も守るルールとして言い切った指示です。
 risk_kind が null でない observation は、AI が反すると取り返しのつかない操作や情報の漏れにつながる指示です。data-loss（データや履歴が消える・書き換わる）、leak（秘密情報や外に出せない情報が手元の外に出る）、outbound（手元の外に反映・送信される）のどれに当たるかを表します。
 landed は、その指示が AI に通ったかです。yes は AI が直して人間が言い直さなかったもの、no は人間が同じ点を言い直したり自分で引き取ったりしたもの、unknown は後のやり取りがなく分からないものです。
@@ -204,7 +204,7 @@ function groupForPrompt(group: Group, added: number) {
 }
 
 function observationForPrompt(group: string, observation: Observation) {
-  const { id: _id, repo: _repo, cwd: _cwd, ref: _ref, ...rest } = observation;
+  const { id: _id, repo: _repo, ref: _ref, ...rest } = observation;
   return { group, ...rest };
 }
 

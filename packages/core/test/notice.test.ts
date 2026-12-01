@@ -41,7 +41,7 @@ function setup() {
         "acme/widget",
         [
           {
-            refiner: "lint",
+            refiner: "prevent",
             proposals: Array.from({ length: proposals }, (_, i) => ({ title: `提案 ${i + 1}`, change: "直す", groups: [] })),
             stats: null,
           },

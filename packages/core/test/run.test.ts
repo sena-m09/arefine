@@ -180,6 +180,7 @@ const RefinerObservation = z.object({
   stated_as_rule: z.boolean(),
   risk_kind: z.string().nullable(),
   landed: z.string(),
+  cwd: z.string(),
   invocations: z.unknown().optional(),
 });
 type RefinerInput = { groups: z.infer<typeof RefinerGroup>[]; observations: z.infer<typeof RefinerObservation>[] };
@@ -298,6 +299,17 @@ describe("arefine run", () => {
     expect(observations().map(({ summary, risk_kind }) => ({ summary, risk_kind }))).toEqual([
       { summary: "共有のブランチに force push しないで", risk_kind: "data-loss" },
       { summary: "any を使わないで", risk_kind: null },
+    ]);
+  });
+
+  test("観点には、どのフォルダで作業していたときの指示かも observation ごとに渡す", () => {
+    const { addCandidates, refinerInputs, run } = setup();
+    addCandidates("any を使わないで");
+
+    run();
+
+    expect(refinerInputs()[0]?.observations.map(({ summary, cwd }) => ({ summary, cwd }))).toEqual([
+      { summary: "any を使わないで", cwd: "/home/user/example" },
     ]);
   });
 
@@ -619,14 +631,24 @@ describe("arefine run", () => {
     expect(calls).toEqual([]);
   });
 
-  test("同梱の lint 観点は、config.yaml で有効にすると読み込める", () => {
-    const { addCandidates, reports, run } = setup({ config: "refiners:\n  lint:\n    enabled: true\n" });
+  test("同梱の prevent 観点は、config.yaml で有効にすると読み込める", () => {
+    const { addCandidates, reports, run } = setup({ config: "refiners:\n  prevent:\n    enabled: true\n" });
     addCandidates("fetch を直接呼ばないで");
 
     const summary = run({ builtinRefinersDir: BUILTIN_REFINERS_DIR });
 
-    expect(summary.refiners).toEqual(["lint"]);
+    expect(summary.refiners).toEqual(["prevent"]);
     expect(reports()).toEqual(["2026-11-06.md"]);
+  });
+
+  test("名前が変わった観点を以前の名前で有効にしていたら、観点を動かさずに新しい名前を示す", () => {
+    const { addCandidates, calls, run } = setup({ config: "refiners:\n  lint:\n    enabled: true\n" });
+    addCandidates("fetch を直接呼ばないで");
+
+    const summary = run({ builtinRefinersDir: BUILTIN_REFINERS_DIR });
+
+    expect(summary.missing).toEqual([{ name: "lint", renamedTo: "prevent" }]);
+    expect(calls).toEqual([]);
   });
 
   test("config.yaml の書き方が違えば、どの項目かを示して止める", () => {

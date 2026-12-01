@@ -35,9 +35,11 @@ arefine --help
 
 ```yaml
 refiners:
-  lint:
+  prevent:
     enabled: true
 ```
+
+同梱の観点は `prevent` です。繰り返し出ている修正指示ごとに、同じ訂正を二度させないための手段（ディレクトリ構造・permissions・hook・リンター・テスト・skill・定期実行・指示ファイル）を選んで提案します。以前の名前の `lint` で有効にしていた設定は、`prevent` に書き換えてください。
 
 一部のリポジトリでだけ観点を動かしたいときは、`~/.arefine/<owner>__<repo>/config.yaml` に同じ形で書きます。ここに書いた観点の設定は、そのリポジトリでだけ `~/.arefine/config.yaml` の値を置き換えます。`custom_refiners` に書いた自作の観点は、そのリポジトリでだけ読み込みます。観点が1つも有効でないリポジトリは、発話を LLM に渡さないので費用がかかりません。
 
@@ -46,7 +48,7 @@ refiners:
 ```yaml
 # ~/.arefine/acme__workspace/config.yaml
 refiners:
-  lint:
+  prevent:
     enabled: true
 include_repos:
   - acme/app
