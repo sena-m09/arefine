@@ -20,9 +20,10 @@ observation は、人間が AI に出した修正指示を 1 件ずつまとめ�
 stated_as_rule が true の observation は、人間が「今後は」「必ず」のように、これから先も守るルールとして言い切った指示です。
 risk_kind が null でない observation は、AI が反すると取り返しのつかない操作や情報の漏れにつながる指示です。data-loss（データや履歴が消える・書き換わる）、leak（秘密情報や外に出せない情報が手元の外に出る）、outbound（手元の外に反映・送信される）のどれに当たるかを表します。
 landed は、その指示が AI に通ったかです。yes は AI が直して人間が言い直さなかったもの、no は人間が同じ点を言い直したり自分で引き取ったりしたもの、unknown は後のやり取りがなく分からないものです。
+scope は、その指示がどこまで通用するかです。project はそのリポジトリでだけ通用するもの、user はどのリポジトリでも通用する本人の好みや進め方、null は判定していない古いものです。
 指示のまとまりは、中身が同じ指示の observation を、実行をまたいで集めたものです。
 今回 observation が入ったまとまりと、前に判定したまとまりだけを渡します。
-id（I-001 など）、指示の中身の 1 文（summary）、対応する guidance ID（guidance_id）、これまでの件数（count）、今回入った件数（added）を持ちます。
+id（I-001 など）、指示の中身の 1 文（summary）、対応する guidance ID（guidance_id）、これまでの件数（count）、今回入った件数（added）、これまでの observation の scope ごとの件数（scopes。unknown は scope が null の件数）を持ちます。
 前に判定したまとまりには、判定した日時（judged_at）、そのときの件数（count_at_judgment）、取り入れられたかを確かめる対象か（trackable）、取り入れを確かめた日時（resolved_at）、この観点が残した記録（state）も付きます。
 作業フォルダがあるときは、Read・Grep・Glob でそのリポジトリのファイルを読めます。ファイルは書き換えません。
 
@@ -144,6 +145,7 @@ export function dispatchRepo(
 
   const cwd = checkout ?? added.toReversed().find(({ observation }) => existsSync(observation.cwd))?.observation.cwd;
   const addedTo = Map.groupBy(added, ({ group }) => group);
+  const known = new Map(readObservations(dir).map((observation) => [observation.id, observation]));
   const result = llm({
     system: `${refiner.skill}\n\n${CONTRACT}`,
     prompt: [
@@ -153,7 +155,7 @@ export function dispatchRepo(
       "指示のまとまり:",
       ...grouped.registry.groups
         .filter((group) => addedTo.has(group.id) || group.judged_at !== null)
-        .map((group) => JSON.stringify(groupForPrompt(group, addedTo.get(group.id)?.length ?? 0))),
+        .map((group) => JSON.stringify(groupForPrompt(group, addedTo.get(group.id)?.length ?? 0, known))),
       "今回まとまりに入った observation:",
       ...added.map(({ group, observation }) => JSON.stringify(observationForPrompt(group, observation))),
     ].join("\n"),
@@ -170,7 +172,7 @@ export function dispatchRepo(
   if (!output.success) {
     return { ...failed, costUsd, error: `観点 ${refiner.name} の出力が想定した形式ではありません` };
   }
-  const sessionOf = new Map(readObservations(dir).map((observation) => [observation.id, observation.ref.session]));
+  const sessionOf = new Map([...known].map(([id, observation]) => [id, observation.ref.session]));
   const judged = applyJudgments(grouped.registry, output.data, now, sessionOf);
   return {
     observations: observations.length,
@@ -184,13 +186,19 @@ export function dispatchRepo(
   };
 }
 
-function groupForPrompt(group: Group, added: number) {
+function groupForPrompt(group: Group, added: number, known: ReadonlyMap<string, Observation>) {
+  const scopes = group.observation_ids.map((id) => known.get(id)?.scope ?? null);
   const base = {
     id: group.id,
     summary: group.summary,
     guidance_id: group.guidance_id,
     count: group.observation_ids.length,
     added,
+    scopes: {
+      project: scopes.filter((scope) => scope === "project").length,
+      user: scopes.filter((scope) => scope === "user").length,
+      unknown: scopes.filter((scope) => scope === null).length,
+    },
   };
   return group.judged_at === null
     ? base

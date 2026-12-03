@@ -6,7 +6,7 @@ import type { Budget } from "./budget.ts";
 import { Candidate } from "./collect.ts";
 import { parseJson, readNewLineEntries } from "./jsonl.ts";
 import type { LineEntry } from "./jsonl.ts";
-import { Landed, RiskKind, observationsFile, readObservations } from "./observation.ts";
+import { Landed, RiskKind, Scope, observationsFile, readObservations } from "./observation.ts";
 import type { Observation } from "./observation.ts";
 import { readProgress, writeProgress } from "./progress.ts";
 
@@ -72,6 +72,16 @@ landed は、その指摘が AI に通ったかを表します。after と next 
 - no：next で人間が同じ点を指摘し直している（「まだ直ってない」「さっきも言ったけど」）、または人間が自分で引き取った（「もういい、自分でやる」）。after で AI が反論したり取り違えたりしていて、next でも食い違ったままのときも no にします
 - unknown：next が null のとき、context が null のとき、next が別の話題で after からも AI が直したかを読み取れないとき
 
+scope は、その方針がどこまで通用するかを表します。
+- project：そのリポジトリの仕様・構成・用語・使っている道具や、そのプロジェクトで相手にしている人や組織に依存する。別のリポジトリでは意味がないか、違う答えになる
+- user：どのリポジトリで作業していても通用する、本人の好みや進め方。報告や文章の書き方、確認の取り方、git や GitHub の使い方など
+迷ったら、「別のリポジトリで同じ場面が来たら、同じことを言うか」で考えます。言うなら user、言わないなら project にします。
+
+- 「このリポジトリでは、画面から API を直接呼ばずに hooks を通して」→ project
+- 「コンポーネントの名前は、デザインデータの名前に合わせて」→ project
+- 「報告は表で飾らず、結論から短く書いて」→ user
+- 「コミットする前に差分を見せて」→ user
+
 risk_kind は、AI がその方針に反したときに、次の 3 種類のどれが起きるかを表します。どれにも当たらなければ null にします。
 方針がどれだけ重要か、どれだけ深刻かでは判定しません。方針が扱っている操作が、どの種類に入るかだけを見ます。
 発話が操作を止めたものなら、commands の最後のほうにある、止められた操作の種類で決めます。
@@ -109,6 +119,7 @@ const NormalizeOutput = z.object({
       stated_as_rule: z.boolean(),
       risk_kind: RiskKind.nullable(),
       landed: Landed,
+      scope: Scope,
     }),
   ),
 });
@@ -211,6 +222,7 @@ function normalizeCandidate(entry: LineEntry, repo: string, llm: Llm, maxBudgetU
         stated_as_rule: item.stated_as_rule,
         risk_kind: item.risk_kind,
         landed: landedIsKnowable ? item.landed : "unknown",
+        scope: item.scope,
         invocations: candidate.invocations ?? null,
         ref: { candidate: candidate.id, session: candidate.ref.session, log: candidate.ref.log },
       }),

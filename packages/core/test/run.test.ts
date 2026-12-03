@@ -18,6 +18,7 @@ const ObservationLine = z.object({
   stated_as_rule: z.boolean(),
   risk_kind: z.string().nullable(),
   landed: z.string(),
+  scope: z.string().nullable(),
   invocations: z.unknown().optional(),
 });
 
@@ -69,6 +70,7 @@ function setup(options: { config?: string; costUsd?: number } = {}) {
               stated_as_rule: candidate.text.startsWith("今後は"),
               risk_kind: candidate.text.includes("force push") ? "data-loss" : null,
               landed: candidate.context?.next?.includes("まだ") === true ? "no" : "yes",
+              scope: candidate.text.startsWith("報告") ? "user" : "project",
             })),
         },
       };
@@ -173,13 +175,20 @@ type GroupingReply = {
 };
 type Group = (input: GroupingInput) => GroupingReply;
 
-const RefinerGroup = z.object({ id: z.string(), count: z.number(), added: z.number(), state: z.unknown().optional() });
+const RefinerGroup = z.object({
+  id: z.string(),
+  count: z.number(),
+  added: z.number(),
+  scopes: z.object({ project: z.number(), user: z.number(), unknown: z.number() }),
+  state: z.unknown().optional(),
+});
 const RefinerObservation = z.object({
   group: z.string(),
   summary: z.string(),
   stated_as_rule: z.boolean(),
   risk_kind: z.string().nullable(),
   landed: z.string(),
+  scope: z.string().nullable(),
   cwd: z.string(),
   invocations: z.unknown().optional(),
 });
@@ -299,6 +308,35 @@ describe("arefine run", () => {
     expect(observations().map(({ summary, risk_kind }) => ({ summary, risk_kind }))).toEqual([
       { summary: "共有のブランチに force push しないで", risk_kind: "data-loss" },
       { summary: "any を使わないで", risk_kind: null },
+    ]);
+  });
+
+  test("observation には、指示がどのリポジトリでも通用するか、そのリポジトリでだけ通用するかを残し、観点にも渡す", () => {
+    const { addCandidates, observations, refinerInputs, run } = setup();
+    addCandidates("any を使わないで", "報告に表を使わないで");
+
+    run();
+
+    expect(observations().map(({ summary, scope }) => ({ summary, scope }))).toEqual([
+      { summary: "any を使わないで", scope: "project" },
+      { summary: "報告に表を使わないで", scope: "user" },
+    ]);
+    expect(refinerInputs()[0]?.observations.map(({ summary, scope }) => ({ summary, scope }))).toEqual([
+      { summary: "any を使わないで", scope: "project" },
+      { summary: "報告に表を使わないで", scope: "user" },
+    ]);
+  });
+
+  test("観点には、まとまりの observation がどこまで通用する指示かを件数で渡し、判定していない以前の observation は分からないとして数える", () => {
+    const { addCandidates, addObservations, refinerInputs, run } = setup();
+    addObservations({ id: "obs_old", summary: "報告に表を使わないで" });
+    run();
+    addCandidates("報告に表を使わないで");
+
+    run();
+
+    expect(refinerInputs().at(-1)?.groups.map(({ id, count, scopes }) => ({ id, count, scopes }))).toEqual([
+      { id: "I-001", count: 2, scopes: { project: 0, user: 1, unknown: 1 } },
     ]);
   });
 
@@ -467,7 +505,7 @@ describe("arefine run", () => {
     ]);
   });
 
-  test("印を持たない以前の observation も、言い切っておらず取り返しのつく、通ったか分からない指示として観点に渡す", () => {
+  test("印を持たない以前の observation も、言い切っておらず取り返しのつく、通ったかもどこまで通用するかも分からない指示として観点に渡す", () => {
     const { repoDir, addCandidates, refinerInputs, readReport, run } = setup();
     addCandidates("ありがとう");
     const observation = {
@@ -494,10 +532,10 @@ describe("arefine run", () => {
     expect(
       refinerInputs()
         .at(-1)
-        ?.observations.map(({ stated_as_rule, risk_kind, landed }) => ({ stated_as_rule, risk_kind, landed })),
+        ?.observations.map(({ stated_as_rule, risk_kind, landed, scope }) => ({ stated_as_rule, risk_kind, landed, scope })),
     ).toEqual([
-      { stated_as_rule: false, risk_kind: null, landed: "unknown" },
-      { stated_as_rule: true, risk_kind: "outbound", landed: "no" },
+      { stated_as_rule: false, risk_kind: null, landed: "unknown", scope: null },
+      { stated_as_rule: true, risk_kind: "outbound", landed: "no", scope: null },
     ]);
     expect(readReport("2026-11-06.md")).toContain("`obs_old_1`");
   });

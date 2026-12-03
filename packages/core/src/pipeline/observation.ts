@@ -11,6 +11,8 @@ export const RiskKind = z.enum(["data-loss", "leak", "outbound"]);
 
 export const Landed = z.enum(["yes", "no", "unknown"]);
 
+export const Scope = z.enum(["project", "user"]);
+
 export const Invocation = z.object({ kind: z.enum(["skill", "agent"]), name: z.string(), dir: z.string().nullable() });
 export type Invocation = z.infer<typeof Invocation>;
 
@@ -30,6 +32,7 @@ export const Observation = z.object({
   stated_as_rule: z.boolean().default(false),
   risk_kind: RiskKind.nullable().default(null),
   landed: Landed.default("unknown"),
+  scope: Scope.nullable().default(null),
   evidence: Evidence.optional(),
   invocations: Invocations.nullable().default(null),
   ref: z.object({ candidate: z.string().nullable(), session: z.string(), log: z.string().nullable() }),
