@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { configFile, loadConfig } from "./config/config.ts";
 import { arefineHome, repoDir } from "./config/paths.ts";
@@ -8,7 +7,6 @@ import { collect } from "./pipeline/collect.ts";
 import type { CollectSummary } from "./pipeline/collect.ts";
 import { withLock } from "./pipeline/lock.ts";
 import type { Locked } from "./pipeline/lock.ts";
-import { observe } from "./pipeline/observe.ts";
 import { resolveRepo } from "./pipeline/repo.ts";
 import { run } from "./pipeline/run.ts";
 import type { RunProgress, RunSummary } from "./pipeline/run.ts";
@@ -23,7 +21,6 @@ const USAGE = `arefine - コーディングエージェントのセッション�
 コマンド:
   collect        セッションログの新しい分から人間の発話を取り出し、候補として保存する
   run            collect のあと、候補から修正指示を拾い、有効な観点の提案をレポートにまとめる
-  observe        セルフレビューの結果（JSON）を標準入力から受け取り、修正指示として追記する
   schedule       run を launchd から定期実行するための plist を書き出し、登録と解除の手順を表示する
   ack            いまいるリポジトリの提案を、すべて読んだことにする。セッションの開始時に知らせなくなる
 
@@ -63,22 +60,6 @@ if (values.help || command === undefined) {
       ),
     ),
   );
-} else if (command === "observe" && process.stdin.isTTY) {
-  process.stderr.write("セルフレビューの結果の JSON を標準入力から渡してください（例: arefine observe < review.json）。\n");
-  process.exitCode = 1;
-} else if (command === "observe") {
-  guard(() => {
-    const { repo, added, duplicates } = observe(process.env, {
-      input: readFileSync(0, "utf8"),
-      cwd: process.cwd(),
-      now: new Date(),
-    });
-    process.stdout.write(
-      added + duplicates === 0
-        ? `${repo}: セルフレビューの指摘がないので、何も追記していません。\n`
-        : `${repo} に ${added} 件の修正指示を追記しました。${duplicates > 0 ? `${duplicates} 件はすでに追記済みだったので飛ばしました。` : ""}\n`,
-    );
-  });
 } else if (command === "schedule") {
   guard(() => printSchedule());
 } else if (command === "ack") {

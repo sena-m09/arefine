@@ -4,13 +4,11 @@ import { z } from "zod";
 import type { RefinerOutput } from "./dispatch.ts";
 import type { GroupingOutput } from "./group.ts";
 import { parseJson } from "./jsonl.ts";
-import { GuidanceId } from "./observation.ts";
 import { writeJsonAtomic } from "./progress.ts";
 
 const Group = z.object({
   id: z.string(),
   summary: z.string(),
-  guidance_id: z.string().nullable(),
   observation_ids: z.array(z.string()),
   judged_at: z.string().nullable(),
   count_at_judgment: z.number().int().nonnegative().nullable(),
@@ -78,7 +76,6 @@ export function applyGrouping(
       group: {
         id: `I-${String(firstNumber + i).padStart(3, "0")}`,
         summary: group.summary,
-        guidance_id: null,
         observation_ids: [],
         judged_at: null,
         count_at_judgment: null,
@@ -130,7 +127,6 @@ export function applyJudgments(
         ? group
         : {
             ...group,
-            guidance_id: validGuidanceId(judgment.guidance_id) ?? group.guidance_id,
             judged_at: judgedAt,
             count_at_judgment: group.observation_ids.length,
             trackable: judgment.trackable,
@@ -170,8 +166,4 @@ export function registryStats(registry: Registry): RegistryStats {
     trackable: trackable.length,
     resolved: trackable.filter((group) => group.resolved_at !== null).length,
   };
-}
-
-function validGuidanceId(value: string | null): string | null {
-  return value !== null && GuidanceId.safeParse(value).success ? value : null;
 }
