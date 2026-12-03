@@ -12,12 +12,7 @@ observation は、aRefine が中身の同じ指示ごとに「指示のまとま
    - hook と permissions：`.claude/settings.json`、`.claude/settings.local.json`。ユーザー単位の `~/.claude/settings.json`、`~/.claude/CLAUDE.md`、`~/.agents/AGENTS.md` も読む。ユーザー単位の仕組みで止まっている指示を、リポジトリに提案し直さないため
    - リンター：package.json、eslint.config.*、.eslintrc*、.oxlintrc.json、biome.json(c)、.stylelintrc*、.rubocop.yml など。version は `node_modules/<パッケージ名>/package.json` か Gemfile.lock で確かめる
    - テストと CI：package.json の scripts、テストの設定（vitest・jest・playwright・rspec など）、`.github/workflows/`
-2. 次のどれかに当たるまとまりだけを判定する。当たらないまとまりは、判定も提案もしない。
-   - まだ判定していないまとまりで、件数（count）が観点の設定の `threshold`（なければ 3）以上
-   - まだ判定していないまとまりで、今回入った observation に `stated_as_rule` が true のものがある。人がルールとして言い切った指示は、1 回しか出ていなくても判定する
-   - まだ判定していないまとまりで、今回入った observation に `risk_kind` が null でないものがある。取り返しのつかない操作や情報の漏れにつながる指示は、1 回しか出ていなくても判定する
-   - 判定済みのまとまりで、件数が `count_at_judgment` から観点の設定の `rejudge_after`（なければ 3）件以上増えた
-   - 判定済みのまとまりで、`state.tools` に残した道具の version が、いまの version と違う
+2. `due` が true のまとまりと、判定済みのまとまりのうち `state.tools` に残した道具の version がいまの version と違うものだけを判定する。ほかのまとまりは、判定も提案もしない。
 3. 判定するまとまりごとに、手順 1 で見た仕組み（ユーザー単位の hook、有効になっているリンターのルールなど）が、すでにその指示を止めているかを先に確かめる。止めているなら、提案にせず `already-enforced` にする。
    - 仕組みがあるのに指示が出ていても、それだけでは仕組みに穴がある証拠にしない。指示が仕組みを入れる前に出ていたことや、`landed` が no でも AI が「すでに従っている」と返していたことがある
    - 穴を埋める提案にするのは、仕組みが覆っていない操作や範囲を observation から名指しできるときだけにする。たとえば、指示は issue と PR へのコメントを対象にしているのに、確認を求める仕組みは PR へのコメントしか見ていない場合
@@ -39,7 +34,6 @@ observation は、aRefine が中身の同じ指示ごとに「指示のまとま
    - mechanism は `structure`・`permission`・`hook`・`lint`・`test`・`ci`・`skill`・`rule`・`scheduled`・`doc` のどれか。すでにある仕組みで止まっていて提案にしないなら `already-enforced` にする。それ以外の理由で提案にしないなら `none` にし、提案にしない理由を reason に書く。手段の名前を付けたまとまりは、必ずどれかの提案の groups に入れる。提案にしないなら `already-enforced` か `none` にする
    - trackable は、提案した仕組みが入ったかを次の判定でファイルから確かめられて、いまはまだ入っていないときだけ true にする。permissions・hook・既存のリンターのルール・テスト・CI・skill・rule・指示ファイルの文面は確かめられる。構造の変更と定期実行は、確かめ方を state.target に書けるときだけ true にする
 9. trackable が true で resolved_at がないまとまりは、state.target の仕組みがいまのファイルに入っているかを確かめる。入っていれば、その id を resolved に入れる。
-10. 今回 observation が入ったが、まだ一度も判定していないまとまりは、まとめて 1 件の提案「様子を見る指示」にする。判定済みで今回判定し直さなかったまとまりは載せない。まとまりの id・1 文・件数を一覧で載せ、groups にはそれらの id を入れる。当たるまとまりがなければ出さない。
 
 リンターのルール名、hook のイベント名、settings のキー、コマンドのオプションは、存在を確かめられたものだけを書く。
 うろ覚えの名前は書かず、確かめられなかったことを添える。

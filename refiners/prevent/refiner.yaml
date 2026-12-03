@@ -3,3 +3,7 @@ description: 繰り返し出ている修正指示ごとに、同じ訂正を二�
 inputs: [claude-session, codex-session, self-review]
 default_enabled: false
 former_names: [lint]
+judge:
+  threshold: 3
+  rejudge_after: 3
+  flags: [stated_as_rule, risk_kind]

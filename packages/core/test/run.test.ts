@@ -27,7 +27,7 @@ type Outcome = "ok" | "fail";
 const NOW = new Date(2026, 10, 6, 9, 30);
 const RUN_AT = NOW.toISOString();
 
-function setup(options: { config?: string; costUsd?: number } = {}) {
+function setup(options: { config?: string; costUsd?: number; judge?: string } = {}) {
   const root = mkdtempSync(join(tmpdir(), "arefine-run-"));
   onTestFinished(() => rmSync(root, { recursive: true, force: true }));
 
@@ -41,7 +41,7 @@ function setup(options: { config?: string; costUsd?: number } = {}) {
   mkdirSync(sample, { recursive: true });
   writeFileSync(
     join(sample, "refiner.yaml"),
-    "name: sample\ndescription: テスト用の観点\ninputs: [claude-session]\ndefault_enabled: false\n",
+    `name: sample\ndescription: テスト用の観点\ninputs: [claude-session]\ndefault_enabled: false\n${options.judge ?? ""}`,
   );
   writeFileSync(join(sample, "SKILL.md"), "# テスト用の観点\n");
   writeFileSync(join(home, "config.yaml"), options.config ?? "refiners:\n  sample:\n    enabled: true\n");
@@ -179,6 +179,7 @@ const RefinerGroup = z.object({
   id: z.string(),
   count: z.number(),
   added: z.number(),
+  due: z.boolean(),
   scopes: z.object({ project: z.number(), user: z.number(), unknown: z.number() }),
   state: z.unknown().optional(),
 });
@@ -891,7 +892,7 @@ describe("実行をまたいだ指示のまとまり", () => {
     expect(registry().unassigned).toEqual(["obs_a"]);
   });
 
-  test("観点には、今回 observation が入ったまとまりと、判定済みのまとまりだけを渡す", () => {
+  test("観点には、判定に回るまとまりと、判定済みのまとまりだけを渡す", () => {
     const { addObservations, refineNext, refinerInputs, run } = setup();
     addObservations({ id: "obs_a", summary: "fetch を直接呼ばない" }, { id: "obs_b", summary: "any を使わない" });
     refineNext((input) => ({
@@ -904,6 +905,87 @@ describe("実行をまたいだ指示のまとまり", () => {
     run();
 
     expect(refinerInputs().at(-1)?.groups.map(({ id }) => id)).toEqual(["I-001", "I-003"]);
+  });
+
+  test("まとまりの件数が refiner.yaml の threshold に届くまでは観点を呼ばず、届いた実行で判定させる", () => {
+    const { addObservations, refinerInputs, run } = setup({ judge: "judge:\n  threshold: 3\n" });
+    addObservations({ id: "obs_a", summary: "fetch を直接呼ばない" });
+    run();
+    addObservations({ id: "obs_b", summary: "fetch を直接呼ばない" });
+    run();
+    expect(refinerInputs()).toEqual([]);
+    addObservations({ id: "obs_c", summary: "fetch を直接呼ばない" });
+
+    run();
+
+    expect(refinerInputs().map(({ groups }) => groups.map(({ id, count, due }) => ({ id, count, due })))).toEqual([
+      [{ id: "I-001", count: 3, due: true }],
+    ]);
+  });
+
+  test("判定に回らなかった指示は、観点を呼ばなかった実行でも様子を見る指示としてレポートに載せる", () => {
+    const { addObservations, readReport, refinerInputs, run } = setup({ judge: "judge:\n  threshold: 3\n" });
+    addObservations({ id: "obs_a", summary: "fetch を直接呼ばない", session: "s-1" }, { id: "obs_b", summary: "fetch を直接呼ばない", session: "s-2" });
+
+    run();
+
+    expect(refinerInputs()).toEqual([]);
+    expect(readReport("2026-11-06.md")).toContain("### 様子を見る指示");
+    expect(readReport("2026-11-06.md")).toContain("- I-001 fetch を直接呼ばない（2 件・2 セッション）");
+  });
+
+  test("refiner.yaml の flags に挙げた印が付いた指示は、1 件でも判定させ、ほかの指示は様子を見る指示に回す", () => {
+    const { addCandidates, readReport, refinerInputs, run } = setup({
+      judge: "judge:\n  threshold: 3\n  flags: [stated_as_rule, risk_kind]\n",
+    });
+    addCandidates("今後は fetch を直接呼ばないで", "共有のブランチに force push しないで", "any を使わないで");
+
+    run();
+
+    expect(refinerInputs()[0]?.observations.map(({ summary }) => summary)).toEqual([
+      "今後は fetch を直接呼ばないで",
+      "共有のブランチに force push しないで",
+    ]);
+    expect(readReport("2026-11-06.md")).toContain("- I-003 any を使わないで（1 件・1 セッション）");
+  });
+
+  test("判定済みのまとまりは、判定したときから refiner.yaml の rejudge_after 件増えた実行で判定し直させる", () => {
+    const { addObservations, refineNext, refinerInputs, run } = setup({ judge: "judge:\n  rejudge_after: 2\n" });
+    addObservations({ id: "obs_a", summary: "fetch を直接呼ばない" });
+    refineNext((input) => ({
+      ...proposeForAdded(input),
+      judgments: [{ group: "I-001", guidance_id: null, trackable: false, state: {} }],
+    }));
+    run();
+    addObservations({ id: "obs_b", summary: "fetch を直接呼ばない" });
+    run();
+    expect(refinerInputs()).toHaveLength(1);
+    addObservations({ id: "obs_c", summary: "fetch を直接呼ばない" });
+
+    run();
+
+    expect(refinerInputs().at(-1)?.groups.map(({ id, count, due }) => ({ id, count, due }))).toEqual([
+      { id: "I-001", count: 3, due: true },
+    ]);
+  });
+
+  test("判定に回る件数は、観点の設定の threshold で変えられる", () => {
+    const { addObservations, refinerInputs, run } = setup({
+      config: "refiners:\n  sample:\n    enabled: true\n    threshold: 1\n",
+      judge: "judge:\n  threshold: 3\n",
+    });
+    addObservations({ id: "obs_a", summary: "fetch を直接呼ばない" });
+
+    run();
+
+    expect(refinerInputs()).toHaveLength(1);
+  });
+
+  test("観点の設定の threshold が 1 以上の整数でなければ、直し方を示して止める", () => {
+    const { addObservations, run } = setup({ config: "refiners:\n  sample:\n    enabled: true\n    threshold: 0\n" });
+    addObservations({ id: "obs_a", summary: "fetch を直接呼ばない" });
+
+    expect(() => run()).toThrow("観点 sample の threshold と rejudge_after は、1 以上の整数にしてください。");
   });
 
   test("観点の判定は中身を読まずに残し、判定の日時と件数を添えて次の実行で観点に渡す", () => {

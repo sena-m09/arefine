@@ -196,7 +196,12 @@ function printRun(summary: RunSummary, scheduled: boolean): void {
       process.stdout.write(`${repo}: ${normalize.candidates} 件の発話から ${normalize.observations} 件の修正指示を拾いました。\n`);
     }
     for (const result of dispatch.filter((result) => result.observations > 0)) {
-      process.stdout.write(`${repo}: 観点 ${result.refiner} が ${result.proposals.length} 件の提案を出しました。\n`);
+      const watching = result.watch.length === 0 ? "" : `様子を見る指示は ${result.watch.length} 件です。`;
+      process.stdout.write(
+        result.due === 0
+          ? `${repo}: 観点 ${result.refiner} で判定に回る指示はありませんでした。${watching}\n`
+          : `${repo}: 観点 ${result.refiner} が ${result.proposals.length} 件の提案を出しました。${watching}\n`,
+      );
     }
     if (report !== null) {
       process.stdout.write(`  レポート: ${report}\n`);
