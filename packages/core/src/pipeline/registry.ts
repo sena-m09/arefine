@@ -40,7 +40,7 @@ export type RegistryStats = {
   resolved: number;
 };
 
-export function registryFile(dir: string, refinerName: string): string {
+function registryFile(dir: string, refinerName: string): string {
   return join(dir, "refiners", refinerName, "registry.json");
 }
 

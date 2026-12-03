@@ -7,9 +7,9 @@ const Progress = z.object({
   normalized: z.number().int().nonnegative().default(0),
   dispatched: z.record(z.string(), z.number().int().nonnegative()).default({}),
 });
-export type Progress = z.infer<typeof Progress>;
+type Progress = z.infer<typeof Progress>;
 
-export function progressFile(dir: string): string {
+function progressFile(dir: string): string {
   return join(dir, "progress.json");
 }
 

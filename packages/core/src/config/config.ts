@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { readYaml } from "./yaml.ts";
 
-export const DEFAULT_BUDGET_USD = 1;
+const DEFAULT_BUDGET_USD = 1;
 
 export const Schedule = z.enum(["daily", "weekly"]);
 export type Schedule = z.infer<typeof Schedule>;
@@ -54,7 +54,7 @@ const RepoConfig = z.strictObject(
         : undefined,
   },
 );
-export type RepoConfig = z.infer<typeof RepoConfig>;
+type RepoConfig = z.infer<typeof RepoConfig>;
 
 export function loadConfig(home: string): Config {
   const file = configFile(home);

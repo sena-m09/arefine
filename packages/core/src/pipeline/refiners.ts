@@ -36,7 +36,7 @@ export type Refiner = z.infer<typeof RefinerManifest> & {
 
 export type MissingRefiner = { name: string; renamedTo: string | null };
 
-export type EnabledRefiners = {
+type EnabledRefiners = {
   refiners: Refiner[];
   missing: MissingRefiner[];
 };

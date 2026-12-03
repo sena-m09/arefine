@@ -10,11 +10,11 @@ const ReadMark = z.object({ read_until: z.string() });
 
 export type Unread = { proposals: number; reports: string[]; newestAt: string | null };
 
-export function reportIndexFile(dir: string): string {
+function reportIndexFile(dir: string): string {
   return join(dir, "reports", "index.jsonl");
 }
 
-export function readMarkFile(dir: string): string {
+function readMarkFile(dir: string): string {
   return join(dir, "reports", "read.json");
 }
 

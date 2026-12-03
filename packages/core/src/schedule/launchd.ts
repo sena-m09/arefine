@@ -15,12 +15,12 @@ if [ "$status" -ne 0 ]; then
 fi
 exit "$status"`;
 
-export type ScheduleFiles = {
+type ScheduleFiles = {
   plist: string;
   log: string;
 };
 
-export function scheduleFiles(env: NodeJS.ProcessEnv, home: string): ScheduleFiles {
+function scheduleFiles(env: NodeJS.ProcessEnv, home: string): ScheduleFiles {
   return {
     plist: join(env["HOME"] ?? homedir(), "Library", "LaunchAgents", `${LABEL}.plist`),
     log: join(home, "logs", "run.log"),

@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { GroupedProposal, RegistryStats, WatchedGroup } from "./registry.ts";
 import { recordReport } from "./unread.ts";
 
-export type ReportSection = {
+type ReportSection = {
   refiner: string;
   proposals: GroupedProposal[];
   watch: WatchedGroup[];

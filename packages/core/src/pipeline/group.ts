@@ -26,7 +26,7 @@ export const GroupingOutput = z.object({
 });
 export type GroupingOutput = z.infer<typeof GroupingOutput>;
 
-export type GroupingResult =
+type GroupingResult =
   | { ok: true; output: GroupingOutput; costUsd: number }
   | { ok: false; error: string; costUsd: number };
 

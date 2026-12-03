@@ -16,7 +16,7 @@ import type { MissingRefiner } from "./refiners.ts";
 import { writeRegistry } from "./registry.ts";
 import { writeReport } from "./report.ts";
 
-export type RepoRun = {
+type RepoRun = {
   repo: string;
   normalize: NormalizeResult;
   dispatch: (DispatchResult & { refiner: string })[];

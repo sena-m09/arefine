@@ -108,7 +108,7 @@ function setup(options: { config?: string; costUsd?: number; judge?: string } = 
     );
   };
 
-  const addObservations = (...observations: { id: string; summary: string; session?: string }[]) => {
+  const addObservations = (...observations: { id: string; summary: string; session?: string; landed?: string }[]) => {
     writeFileSync(
       join(repoDir, "observations.jsonl"),
       observations
@@ -179,6 +179,8 @@ const RefinerGroup = z.object({
   count: z.number(),
   added: z.number(),
   due: z.boolean(),
+  landed: z.object({ yes: z.number(), no: z.number(), unknown: z.number() }),
+  risk_kinds: z.object({ "data-loss": z.number(), leak: z.number(), outbound: z.number() }),
   scopes: z.object({ project: z.number(), user: z.number(), unknown: z.number() }),
   state: z.unknown().optional(),
 });
@@ -340,6 +342,19 @@ describe("arefine run", () => {
     ]);
   });
 
+  test("観点には、前の実行で入った observation も含めて、まとまりの訂正が通ったかと取り返しのつかない操作の種類を件数で渡す", () => {
+    const { addCandidates, addObservations, refinerInputs, run } = setup();
+    addObservations({ id: "obs_old", summary: "共有のブランチに force push しないで", landed: "no" });
+    run();
+    addCandidates("共有のブランチに force push しないで");
+
+    run();
+
+    expect(refinerInputs().at(-1)?.groups.map(({ id, landed, risk_kinds }) => ({ id, landed, risk_kinds }))).toEqual([
+      { id: "I-001", landed: { yes: 0, no: 1, unknown: 1 }, risk_kinds: { "data-loss": 1, leak: 0, outbound: 0 } },
+    ]);
+  });
+
   test("観点には、どのフォルダで作業していたときの指示かも observation ごとに渡す", () => {
     const { addCandidates, refinerInputs, run } = setup();
     addCandidates("any を使わないで");
@@ -351,8 +366,8 @@ describe("arefine run", () => {
     ]);
   });
 
-  test("発話のときに動いていた skill / agent を observation に写して観点に渡し、記録のない以前の候補では null にする", () => {
-    const { repoDir, addCandidates, observations, refinerInputs, run } = setup();
+  test("発話のときに動いていた skill / agent を observation に写し、記録のない以前の候補では null にする", () => {
+    const { repoDir, addCandidates, observations, run } = setup();
     addCandidates("any を使わないで");
     writeFileSync(
       join(repoDir, "candidates.jsonl"),
@@ -379,19 +394,6 @@ describe("arefine run", () => {
     run();
 
     expect(observations().map(({ summary, invocations }) => ({ summary, invocations }))).toEqual([
-      { summary: "any を使わないで", invocations: null },
-      {
-        summary: "fetch を直接呼ばないで",
-        invocations: {
-          active: [{ kind: "skill", name: "build", dir: "/home/user/example/.claude/skills/build" }],
-          recent: [
-            { kind: "skill", name: "build", dir: "/home/user/example/.claude/skills/build" },
-            { kind: "agent", name: "Explore", dir: null },
-          ],
-        },
-      },
-    ]);
-    expect(refinerInputs().at(-1)?.observations.map(({ summary, invocations }) => ({ summary, invocations }))).toEqual([
       { summary: "any を使わないで", invocations: null },
       {
         summary: "fetch を直接呼ばないで",

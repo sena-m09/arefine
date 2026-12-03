@@ -3,7 +3,7 @@ import { join } from "node:path";
 
 export type Locked<T> = { ok: true; value: T } | { ok: false; holder: number | null; file: string };
 
-export function lockFile(home: string): string {
+function lockFile(home: string): string {
   return join(home, "run.lock");
 }
 

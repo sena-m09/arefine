@@ -15,7 +15,7 @@ export type LlmResult = { ok: true; output: unknown; costUsd: number } | { ok: f
 
 export type Llm = (request: LlmRequest) => LlmResult;
 
-export const MODEL = "sonnet";
+const MODEL = "sonnet";
 
 const Envelope = z.object({
   is_error: z.boolean(),
