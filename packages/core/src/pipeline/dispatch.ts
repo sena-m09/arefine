@@ -170,7 +170,8 @@ export function dispatchRepo(
   if (!output.success) {
     return { ...failed, costUsd, error: `観点 ${refiner.name} の出力が想定した形式ではありません` };
   }
-  const judged = applyJudgments(grouped.registry, output.data, now);
+  const sessionOf = new Map(readObservations(dir).map((observation) => [observation.id, observation.ref.session]));
+  const judged = applyJudgments(grouped.registry, output.data, now, sessionOf);
   return {
     observations: observations.length,
     proposals: judged.proposals,

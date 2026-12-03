@@ -48,7 +48,10 @@ function evidence(proposal: GroupedProposal): string {
     return "なし";
   }
   return proposal.groups
-    .map((group) => `${group.id}（${group.observation_ids.map((id) => `\`${id}\``).join(", ")}）`)
+    .map(
+      (group) =>
+        `${group.id} の ${group.observation_ids.length} 件・${group.sessions} セッション（${group.observation_ids.map((id) => `\`${id}\``).join(", ")}）`,
+    )
     .join("、");
 }
 
