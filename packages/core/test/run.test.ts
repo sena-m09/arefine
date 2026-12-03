@@ -106,11 +106,11 @@ function setup(options: { config?: string; costUsd?: number } = {}) {
     );
   };
 
-  const addObservations = (...observations: { id: string; summary: string }[]) => {
+  const addObservations = (...observations: { id: string; summary: string; session?: string }[]) => {
     writeFileSync(
       join(repoDir, "observations.jsonl"),
       observations
-        .map((observation) =>
+        .map(({ session = "s-1", ...observation }) =>
           JSON.stringify({
             ...observation,
             at: "2026-11-01T10:00:00.000Z",
@@ -118,7 +118,7 @@ function setup(options: { config?: string; costUsd?: number } = {}) {
             repo: "acme/widget",
             cwd: "/home/user/example",
             guidance_id: null,
-            ref: { candidate: null, session: "s-1", log: null },
+            ref: { candidate: null, session, log: null },
           }),
         )
         .map((line) => `${line}\n`)
@@ -798,7 +798,20 @@ describe("実行をまたいだ指示のまとまり", () => {
 
     run();
 
-    expect(readReport("2026-11-06.md")).toContain("根拠: I-001（`obs_a`, `obs_b`）");
+    expect(readReport("2026-11-06.md")).toContain("根拠: I-001 の 2 件・1 セッション（`obs_a`, `obs_b`）");
+  });
+
+  test("提案の根拠には、まとまりの件数が何セッションにまたがるかを載せる", () => {
+    const { addObservations, readReport, run } = setup();
+    addObservations(
+      { id: "obs_a", summary: "fetch を直接呼ばない", session: "s-1" },
+      { id: "obs_b", summary: "fetch を直接呼ばない", session: "s-1" },
+      { id: "obs_c", summary: "fetch を直接呼ばない", session: "s-2" },
+    );
+
+    run();
+
+    expect(readReport("2026-11-06.md")).toContain("根拠: I-001 の 3 件・2 セッション（`obs_a`, `obs_b`, `obs_c`）");
   });
 
   test("振り分けには observation の id でなく短い key を渡し、まとまりには元の id で残す", () => {

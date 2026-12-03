@@ -31,7 +31,7 @@ export const EMPTY_REGISTRY: Registry = { groups: [], unassigned: [] };
 export type GroupedProposal = {
   title: string;
   change: string;
-  groups: { id: string; observation_ids: string[] }[];
+  groups: { id: string; observation_ids: string[]; sessions: number }[];
 };
 
 export type RegistryStats = {
@@ -116,6 +116,7 @@ export function applyJudgments(
   registry: Registry,
   output: RefinerOutput,
   now: Date,
+  sessionOf: ReadonlyMap<string, string>,
 ): { registry: Registry; proposals: GroupedProposal[] } {
   const judgedAt = now.toISOString();
   const judgments = new Map(output.judgments.map((judgment) => [judgment.group, judgment]));
@@ -145,7 +146,15 @@ export function applyJudgments(
     change: proposal.change,
     groups: [...new Set(proposal.groups)].flatMap((id) => {
       const group = byId.get(id);
-      return group === undefined ? [] : [{ id, observation_ids: group.observation_ids }];
+      return group === undefined
+        ? []
+        : [
+            {
+              id,
+              observation_ids: group.observation_ids,
+              sessions: new Set(group.observation_ids.flatMap((observation) => sessionOf.get(observation) ?? [])).size,
+            },
+          ];
     }),
   }));
   return { registry: { ...registry, groups }, proposals };
