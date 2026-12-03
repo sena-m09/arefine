@@ -35,7 +35,7 @@ function setup() {
     repo,
     plain,
     reportPath: (date: string) => join(dir, "reports", `${date}.md`),
-    writeReport: (at: string, proposals: number) =>
+    writeReport: (at: string, proposals: number, watched = 0) =>
       writeReport(
         dir,
         "acme/widget",
@@ -43,6 +43,7 @@ function setup() {
           {
             refiner: "prevent",
             proposals: Array.from({ length: proposals }, (_, i) => ({ title: `提案 ${i + 1}`, change: "直す", groups: [] })),
+            watch: Array.from({ length: watched }, (_, i) => ({ id: `I-00${i + 1}`, summary: "fetch を直接呼ばないで", count: 1, sessions: 1 })),
             stats: null,
           },
         ],
@@ -72,6 +73,20 @@ describe("セッションの開始時に、まだ読んでいない提案を知�
     expect(output?.systemMessage).toContain(reportPath("2026-11-06"));
     expect(output?.systemMessage).toContain("arefine ack");
     expect(output?.hookSpecificOutput.additionalContext).toContain(reportPath("2026-11-06"));
+  });
+
+  test("様子を見る指示だけのレポートは、まだ読んでいない提案として知らせない", () => {
+    const { repo, writeReport, sessionStart } = setup();
+    writeReport("2026-11-06T03:00:00.000Z", 0, 2);
+
+    expect(sessionStart(repo)).toBeNull();
+  });
+
+  test("提案と様子を見る指示が並ぶレポートでは、提案の件数だけを知らせる", () => {
+    const { repo, writeReport, sessionStart } = setup();
+    writeReport("2026-11-06T03:00:00.000Z", 1, 2);
+
+    expect(sessionStart(repo)?.systemMessage).toContain("acme/widget にまだ読んでいない提案が 1 件あります。");
   });
 
   test("複数の日のレポートにまたがるときは、件数を合わせ、新しいレポートから並べる", () => {

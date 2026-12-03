@@ -1,16 +1,17 @@
 import { appendFileSync, existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
-import type { GroupedProposal, RegistryStats } from "./registry.ts";
+import type { GroupedProposal, RegistryStats, WatchedGroup } from "./registry.ts";
 import { recordReport } from "./unread.ts";
 
 export type ReportSection = {
   refiner: string;
   proposals: GroupedProposal[];
+  watch: WatchedGroup[];
   stats: RegistryStats | null;
 };
 
 export function writeReport(dir: string, repo: string, sections: ReportSection[], now: Date): string | null {
-  const filled = sections.filter((section) => section.proposals.length > 0);
+  const filled = sections.filter((section) => section.proposals.length > 0 || section.watch.length > 0);
   if (filled.length === 0) {
     return null;
   }
@@ -32,14 +33,23 @@ export function writeReport(dir: string, repo: string, sections: ReportSection[]
       proposal.change.trim(),
       "",
     ]),
-    ...(section.stats === null || section.stats.judged === 0 ? [] : [statsLine(section.stats), ""]),
+    ...(section.watch.length === 0
+      ? []
+      : [
+          "### 様子を見る指示",
+          "",
+          "判定に回る条件にまだ当たっていない指示です。同じ指示がさらに出ると判定します。",
+          "",
+          ...section.watch.map((group) => `- ${group.id} ${group.summary}（${group.count} 件・${group.sessions} セッション）`),
+          "",
+        ]),
+    ...(section.proposals.length === 0 || section.stats === null || section.stats.judged === 0 ? [] : [statsLine(section.stats), ""]),
   ]);
   appendFileSync(file, `${[...header, ...body].join("\n")}\n`);
-  recordReport(dir, {
-    at: now.toISOString(),
-    report: file,
-    proposals: filled.reduce((sum, section) => sum + section.proposals.length, 0),
-  });
+  const proposals = filled.reduce((sum, section) => sum + section.proposals.length, 0);
+  if (proposals > 0) {
+    recordReport(dir, { at: now.toISOString(), report: file, proposals });
+  }
   return file;
 }
 

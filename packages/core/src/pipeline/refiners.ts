@@ -14,6 +14,18 @@ const RefinerManifest = z.object({
   inputs: z.array(Source).min(1),
   default_enabled: z.boolean(),
   former_names: z.array(z.string()).default([]),
+  judge: z
+    .object({
+      threshold: z.number().int().positive().default(1),
+      rejudge_after: z.number().int().positive().default(1),
+      flags: z.array(z.enum(["stated_as_rule", "risk_kind"])).default([]),
+    })
+    .default({ threshold: 1, rejudge_after: 1, flags: [] }),
+});
+
+const JudgeSettings = z.object({
+  threshold: z.number().int().positive().optional(),
+  rejudge_after: z.number().int().positive().optional(),
 });
 
 export type Refiner = z.infer<typeof RefinerManifest> & {
@@ -36,12 +48,21 @@ export function enabledRefiners(config: Config, builtinDir: string = BUILTIN_REF
     .filter((refiner) => config.refiners[refiner.name]?.enabled ?? refiner.default_enabled)
     .map((refiner) => {
       const { enabled: _enabled, ...settings } = config.refiners[refiner.name] ?? {};
-      return { ...refiner, settings };
+      return { ...refiner, settings, judge: { ...refiner.judge, ...judgeSettings(refiner.name, settings) } };
     });
   const missing = Object.entries(config.refiners)
     .filter(([name, settings]) => settings.enabled === true && !names.has(name))
     .map(([name]) => ({ name, renamedTo: all.find((refiner) => refiner.former_names.includes(name))?.name ?? null }));
   return { refiners, missing };
+}
+
+function judgeSettings(name: string, settings: Record<string, unknown>): { threshold?: number; rejudge_after?: number } {
+  const parsed = JudgeSettings.safeParse(settings);
+  if (!parsed.success) {
+    throw new Error(`観点 ${name} の threshold と rejudge_after は、1 以上の整数にしてください。`);
+  }
+  const { threshold, rejudge_after } = parsed.data;
+  return { ...(threshold === undefined ? {} : { threshold }), ...(rejudge_after === undefined ? {} : { rejudge_after }) };
 }
 
 function listRefinerDirs(root: string): string[] {

@@ -94,7 +94,7 @@ export function run(env: NodeJS.ProcessEnv, options: RunOptions): RunSummary {
     const report = writeReport(
       dir,
       repo,
-      dispatched.map((result) => ({ refiner: result.refiner, proposals: result.proposals, stats: result.stats })),
+      dispatched.map((result) => ({ refiner: result.refiner, proposals: result.proposals, watch: result.watch, stats: result.stats })),
       options.now,
     );
     for (const result of dispatched) {

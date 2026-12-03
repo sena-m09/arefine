@@ -8,22 +8,22 @@ import { readProgress, writeProgress } from "./progress.ts";
 import type { Refiner } from "./refiners.ts";
 import { requestGrouping } from "./group.ts";
 import { EMPTY_REGISTRY, applyGrouping, applyJudgments, readRegistry, registryStats } from "./registry.ts";
-import type { Group, GroupedProposal, Registry, RegistryStats } from "./registry.ts";
+import type { Group, GroupedProposal, Registry, RegistryStats, WatchedGroup } from "./registry.ts";
 
 const MAX_OBSERVATIONS = 100;
 const READ_ONLY_TOOLS = ["Read", "Grep", "Glob"];
 
 const CONTRACT = `## aRefine から渡すものと返してほしいもの
 
-入力には、対象のリポジトリ名、作業フォルダ、この観点の設定、指示のまとまり、今回まとまりに入った observation の一覧が入っています。
+入力には、対象のリポジトリ名、作業フォルダ、この観点の設定、判定に回す条件、指示のまとまり、今回まとまりに入った observation の一覧が入っています。
 observation は、人間が AI に出した修正指示を 1 件ずつまとめたもので、group は入ったまとまりの id、cwd はその指示が出たときの作業フォルダです。
 stated_as_rule が true の observation は、人間が「今後は」「必ず」のように、これから先も守るルールとして言い切った指示です。
 risk_kind が null でない observation は、AI が反すると取り返しのつかない操作や情報の漏れにつながる指示です。data-loss（データや履歴が消える・書き換わる）、leak（秘密情報や外に出せない情報が手元の外に出る）、outbound（手元の外に反映・送信される）のどれに当たるかを表します。
 landed は、その指示が AI に通ったかです。yes は AI が直して人間が言い直さなかったもの、no は人間が同じ点を言い直したり自分で引き取ったりしたもの、unknown は後のやり取りがなく分からないものです。
 scope は、その指示がどこまで通用するかです。project はそのリポジトリでだけ通用するもの、user はどのリポジトリでも通用する本人の好みや進め方、null は判定していない古いものです。
 指示のまとまりは、中身が同じ指示の observation を、実行をまたいで集めたものです。
-今回 observation が入ったまとまりと、前に判定したまとまりだけを渡します。
-id（I-001 など）、指示の中身の 1 文（summary）、対応する guidance ID（guidance_id）、これまでの件数（count）、今回入った件数（added）、これまでの observation の scope ごとの件数（scopes。unknown は scope が null の件数）を持ちます。
+判定に回すまとまりと、前に判定したまとまりだけを渡します。判定に回すかは、この観点の refiner.yaml の judge に書いた条件（件数・observation の印・判定し直す件数）で aRefine が決め、due に入れます。
+id（I-001 など）、指示の中身の 1 文（summary）、対応する guidance ID（guidance_id）、これまでの件数（count）、今回入った件数（added）、判定に回すか（due）、これまでの observation の scope ごとの件数（scopes。unknown は scope が null の件数）を持ちます。
 前に判定したまとまりには、判定した日時（judged_at）、そのときの件数（count_at_judgment）、取り入れられたかを確かめる対象か（trackable）、取り入れを確かめた日時（resolved_at）、この観点が残した記録（state）も付きます。
 作業フォルダがあるときは、Read・Grep・Glob でそのリポジトリのファイルを読めます。ファイルは書き換えません。
 
@@ -49,6 +49,8 @@ export type RefinerOutput = z.infer<typeof RefinerOutput>;
 
 export type DispatchResult = {
   observations: number;
+  due: number;
+  watch: WatchedGroup[];
   proposals: GroupedProposal[];
   pending: number;
   costUsd: number;
@@ -71,6 +73,8 @@ export function dispatchRepo(
   const file = observationsFile(dir);
   const empty = {
     observations: 0,
+    due: 0,
+    watch: [],
     proposals: [],
     pending: 0,
     costUsd: 0,
@@ -139,25 +143,50 @@ export function dispatchRepo(
       registry: grouped.registry,
     };
   }
+  const addedTo = Map.groupBy(added, ({ group }) => group);
+  const due = new Set(
+    grouped.registry.groups
+      .filter((group) => isDue(group, (addedTo.get(group.id) ?? []).map(({ observation }) => observation), refiner.judge))
+      .map((group) => group.id),
+  );
+  const known = new Map(readObservations(dir).map((observation) => [observation.id, observation]));
+  const sessionsOf = (group: Group) =>
+    new Set(group.observation_ids.flatMap((id) => known.get(id)?.ref.session ?? [])).size;
+  const watch = grouped.registry.groups
+    .filter((group) => addedTo.has(group.id) && group.judged_at === null && !due.has(group.id))
+    .map((group) => ({ id: group.id, summary: group.summary, count: group.observation_ids.length, sessions: sessionsOf(group) }));
+  if (due.size === 0) {
+    return {
+      ...empty,
+      observations: observations.length,
+      watch,
+      pending: pending + grouped.registry.unassigned.length,
+      costUsd: grouping.costUsd,
+      advanceTo,
+      registry: grouped.registry,
+      stats: registryStats(grouped.registry),
+    };
+  }
   if (budget.exhausted) {
     return { ...failed, error: null };
   }
 
+  const shown = grouped.registry.groups.filter((group) => due.has(group.id) || group.judged_at !== null);
+  const shownIds = new Set(shown.map((group) => group.id));
   const cwd = checkout ?? added.toReversed().find(({ observation }) => existsSync(observation.cwd))?.observation.cwd;
-  const addedTo = Map.groupBy(added, ({ group }) => group);
-  const known = new Map(readObservations(dir).map((observation) => [observation.id, observation]));
   const result = llm({
     system: `${refiner.skill}\n\n${CONTRACT}`,
     prompt: [
       `リポジトリ: ${repo}`,
       `作業フォルダ: ${cwd ?? "なし（ファイルは読めません）"}`,
       `観点の設定: ${JSON.stringify(refiner.settings)}`,
+      `判定に回す条件: ${JSON.stringify(refiner.judge)}`,
       "指示のまとまり:",
-      ...grouped.registry.groups
-        .filter((group) => addedTo.has(group.id) || group.judged_at !== null)
-        .map((group) => JSON.stringify(groupForPrompt(group, addedTo.get(group.id)?.length ?? 0, known))),
+      ...shown.map((group) => JSON.stringify(groupForPrompt(group, addedTo.get(group.id)?.length ?? 0, due.has(group.id), known))),
       "今回まとまりに入った observation:",
-      ...added.map(({ group, observation }) => JSON.stringify(observationForPrompt(group, observation))),
+      ...added
+        .filter(({ group }) => shownIds.has(group))
+        .map(({ group, observation }) => JSON.stringify(observationForPrompt(group, observation))),
     ].join("\n"),
     schema: z.toJSONSchema(RefinerOutput),
     maxBudgetUsd: budget.limitUsd,
@@ -176,6 +205,8 @@ export function dispatchRepo(
   const judged = applyJudgments(grouped.registry, output.data, now, sessionOf);
   return {
     observations: observations.length,
+    due: due.size,
+    watch,
     proposals: judged.proposals,
     pending: pending + judged.registry.unassigned.length,
     costUsd,
@@ -186,7 +217,21 @@ export function dispatchRepo(
   };
 }
 
-function groupForPrompt(group: Group, added: number, known: ReadonlyMap<string, Observation>) {
+function isDue(group: Group, added: readonly Observation[], judge: Refiner["judge"]): boolean {
+  if (added.length === 0) {
+    return false;
+  }
+  const count = group.observation_ids.length;
+  if (group.judged_at !== null) {
+    return count - (group.count_at_judgment ?? 0) >= judge.rejudge_after;
+  }
+  const flagged = added.some((observation) =>
+    judge.flags.some((flag) => (flag === "stated_as_rule" ? observation.stated_as_rule : observation.risk_kind !== null)),
+  );
+  return count >= judge.threshold || flagged;
+}
+
+function groupForPrompt(group: Group, added: number, due: boolean, known: ReadonlyMap<string, Observation>) {
   const scopes = group.observation_ids.map((id) => known.get(id)?.scope ?? null);
   const base = {
     id: group.id,
@@ -194,6 +239,7 @@ function groupForPrompt(group: Group, added: number, known: ReadonlyMap<string, 
     guidance_id: group.guidance_id,
     count: group.observation_ids.length,
     added,
+    due,
     scopes: {
       project: scopes.filter((scope) => scope === "project").length,
       user: scopes.filter((scope) => scope === "user").length,

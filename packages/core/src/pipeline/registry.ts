@@ -34,6 +34,8 @@ export type GroupedProposal = {
   groups: { id: string; observation_ids: string[]; sessions: number }[];
 };
 
+export type WatchedGroup = { id: string; summary: string; count: number; sessions: number };
+
 export type RegistryStats = {
   judged: number;
   trackable: number;
