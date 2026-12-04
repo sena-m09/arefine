@@ -4,12 +4,12 @@
 コア（packages/core）と、付け外しできる観点＝refiner（refiners/）の2層で構成する。
 設計の詳細は docs/design.md を参照。
 
-ルールの頭の `[G-001]` は guidance ID で、aRefine がどのルールについての指摘かを結びつけるのに使う。
+ルールの頭の `[G-001]` は、ルールを番号で指すための ID。
 文面を直しても番号は変えず、消したルールの番号は使い回さない。ルールを足したら、いま使っている最大の番号の次を振る。
 
 ## 構成
 - packages/core: arefine CLI。入力の収集・正規化・refiner の実行・レポート出力
-- packages/core/src/sources: 入力ソースごとのアダプタ（Claude Code・Codex・セルフレビュー）
+- packages/core/src/sources: 入力ソースごとのアダプタ（Claude Code・Codex）
 - refiners/: refiner。1ディレクトリ1 refiner（refiner.yaml・SKILL.md・scripts/）
 - plugin/: Claude Code・Codex 向けの配布物
 - tools/lint/: oxlint のローカルルール

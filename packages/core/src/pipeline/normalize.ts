@@ -217,7 +217,6 @@ function normalizeCandidate(entry: LineEntry, repo: string, llm: Llm, maxBudgetU
         source: candidate.source,
         repo,
         cwd: candidate.cwd,
-        guidance_id: null,
         summary: item.summary,
         stated_as_rule: item.stated_as_rule,
         risk_kind: item.risk_kind,

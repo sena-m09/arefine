@@ -4,7 +4,7 @@
 
 aRefine は、コーディングエージェントのセッションログなどから「人間の指摘」を拾い、改善提案を出す基盤。旧称 Usoku のリポジトリを aRefine に改め、lint 化プラグイン（旧仮称 lint-garden）は aRefine の最初の「観点」として実装する。
 
-- 入力：Claude Code・Codex のセッションログ、AI セルフレビューの結果、PR レビューコメント
+- 入力：Claude Code・Codex のセッションログ、PR レビューコメント
 - 構成：ログから改善点を出す「コア」と、どの観点で改善するかを付け外しできる「観点」の2層
 - 観点：既定のものを用意しつつ、すべて既定では無効。ユーザー・プロジェクトごとに選んで有効化する
 - 出力：まず Markdown のレポート、次の段階で Issue / PR
@@ -23,7 +23,7 @@ lint 化の観点の詳しい経緯と既存ツール調査は、別ドキュメ
 コアは入力の収集と観点への配送だけを担い、何をどう直すかは観点が決める。観点を差し替えてもコアは変わらない。
 
 ```
-入力    Claude Code / Codex のセッションログ、セルフレビュー結果、PR レビューコメント
+入力    Claude Code / Codex のセッションログ、PR レビューコメント
   ↓
 コア    collect → normalize → dispatch → report
   ↓
@@ -69,7 +69,7 @@ normalize は2段で行う。1段目はルールベースで、人間が打っ�
 
 `claude -p` は、セッションを保存しない設定（`--no-session-persistence`）で呼ぶ。保存すると、次の collect が aRefine の呼び出しを人間の発話として拾ってしまうため。ユーザーの設定・hook・MCP サーバーも読み込まない。
 
-`arefine run` は collect・normalize・dispatch・report を続けて実行する。有効な観点が1つもなければ、normalize より前で止めて LLM を呼ばない。`--repo owner/name` を付けると、normalize と dispatch をそのリポジトリだけに絞る。collect は LLM を使わないので、絞らずに全体を読む。候補がなく、`arefine observe` で追記した observation だけがあるリポジトリも、観点に渡す対象に入れる。
+`arefine run` は collect・normalize・dispatch・report を続けて実行する。有効な観点が1つもなければ、normalize より前で止めて LLM を呼ばない。`--repo owner/name` を付けると、normalize と dispatch をそのリポジトリだけに絞る。collect は LLM を使わないので、絞らずに全体を読む。
 
 「OK」「お願い」のような短い返事は1段目では落とさない。10文字以下の発話にも「日本語で頼む」のような指摘が混じっていて、長さや決まり文句で落とすと取りこぼすためで、手元のログで10文字以下は候補の14%ほどなので、2段目に任せてもコストはあまり増えない。
 
@@ -111,7 +111,6 @@ normalize の2段目には、発話と一緒に前後のやり取り（`context`
 | 入力 | 読み取り元 | 対応時期 |
 | --- | --- | --- |
 | Claude Code のセッションログ | `~/.claude/projects/` 以下の jsonl | M1 |
-| AI セルフレビューの結果 | `arefine observe` に JSON で渡す | M3 |
 | Codex のセッションログ | `~/.codex/sessions/` 以下の jsonl | M4 |
 | PR レビューコメント | gh で取得 | プロジェクト導入後 |
 
@@ -180,7 +179,6 @@ normalize の2段目には、発話と一緒に前後のやり取り（`context`
   "source": "claude-session",
   "repo": "owner/repo",
   "cwd": "/Users/me/works/repo",
-  "guidance_id": null,
   "summary": "コンポーネントで fetch を直接呼ばない",
   "stated_as_rule": false,
   "risk_kind": null,
@@ -194,66 +192,18 @@ normalize の2段目には、発話と一緒に前後のやり取り（`context`
 }
 ```
 
-セルフレビューから作った observation は、guidance ID と違反したコードを持ち、元の発話がないので `ref` の `candidate` と `log` は `null` になる。
-
-```json
-{
-  "id": "obs_review_a7ca…",
-  "at": "2026-11-06T03:00:00.000Z",
-  "source": "self-review",
-  "repo": "owner/repo",
-  "cwd": "/Users/me/works/repo",
-  "guidance_id": "G-006",
-  "summary": "型アサーションを使わない",
-  "stated_as_rule": false,
-  "risk_kind": null,
-  "evidence": { "violation": "const user = data as User;", "fix": "const user = User.parse(data);" },
-  "invocations": null,
-  "ref": { "candidate": null, "session": "…", "log": null }
-}
-```
-
-- `id`：セッションログからなら `obs_<候補の id>_<その候補の中での連番>`。セルフレビューからなら `obs_review_<ハッシュ>`（「セルフレビューの取り込み」を参照）
-- `source`：`claude-session` / `codex-session` / `self-review` / `pr-review`
+- `id`：`obs_<候補の id>_<その候補の中での連番>`
+- `source`：`claude-session` / `codex-session` / `pr-review`
 - `cwd`：発話したときの作業フォルダ。観点がリポジトリのファイルを読むときに使う
-- `guidance_id`：normalize では `null` にする。どの guidance への指摘かは、AGENTS.md を読める観点の側で結びつける。セルフレビューが ID を引用していれば、それを入れる
 - `summary`：指示の中身を「〜しない」「〜する」の形で書いた1文
-- `stated_as_rule`：人が「今後は」「必ず」「二度と」「覚えておいて」「ルールにして」のように、これから先も守るルールとして言い切ったなら `true`。normalize の2段目で、発話の言い方から判定する。指示がどれだけ重要かでは判定しない。このフィールドがない古い行は `false` として読む。言い切りは人の発話の性質なので、セルフレビューからの observation は常に `false` にする
-- `risk_kind`：AI がその指示に反したときに起きることの種類。`data-loss`（データや履歴が消える・書き換わる）、`leak`（秘密情報や外に出せない情報が手元の外に出る）、`outbound`（手元の外に反映・送信される）のどれかで、どれにも当たらなければ `null`。normalize の2段目で判定する（「最初の観点：再発防止」を参照）。このフィールドがない古い行は `null` として読む。セルフレビューからの observation は、元の発話がないので常に `null` にする
-- `landed`：訂正が AI に通ったか。`yes`（AI が受け入れ、人が次の発話で同じ点を言い直していない）、`no`（人が次の発話で言い直した、または自分で引き取った）、`unknown`（判断できない）のどれか。normalize の2段目で判定する（「処理の流れ」を参照）。通らなかった訂正も observation にし、件数に数える。このフィールドがない古い行・セルフレビュー・`arefine observe` からの observation は `unknown` として読む
-- `scope`：その指示がどこまで通用するか。`project`（そのリポジトリでだけ通用する）か `user`（どのリポジトリでも通用する本人の好みや進め方）のどちらか。normalize の2段目で判定する。観点には、まとまりごとに `scope` の件数を渡す。このフィールドがない古い行・セルフレビュー・`arefine observe` からの observation は `null` として読む
-- `evidence`：違反したコード（`violation`）と、直したコード（`fix`、なければ `null`）。セルフレビューが渡したときだけ持つ。発話からは分からないので、セッションログからの observation には付けない
-- `invocations`：発話のときに動いていた skill / agent。候補の `invocations` を、normalize が LLM を通さずにそのまま写す（形は「候補（candidate）の形式」を参照）。観点が、動いていた skill を提案の置き場に選ぶときに使う。ログから読める事実で観点に依存しないので、共通形式に入れる。記録がない古い行・セルフレビュー・`arefine observe` からの observation は `null`、記録があって何も動いていなければ空の配列になる
-- `ref`：元の記録への参照。セルフレビューには元の候補とログがないので、`candidate` と `log` は `null`
+- `stated_as_rule`：人が「今後は」「必ず」「二度と」「覚えておいて」「ルールにして」のように、これから先も守るルールとして言い切ったなら `true`。normalize の2段目で、発話の言い方から判定する。指示がどれだけ重要かでは判定しない。このフィールドがない古い行は `false` として読む
+- `risk_kind`：AI がその指示に反したときに起きることの種類。`data-loss`（データや履歴が消える・書き換わる）、`leak`（秘密情報や外に出せない情報が手元の外に出る）、`outbound`（手元の外に反映・送信される）のどれかで、どれにも当たらなければ `null`。normalize の2段目で判定する（「最初の観点：再発防止」を参照）。このフィールドがない古い行は `null` として読む
+- `landed`：訂正が AI に通ったか。`yes`（AI が受け入れ、人が次の発話で同じ点を言い直していない）、`no`（人が次の発話で言い直した、または自分で引き取った）、`unknown`（判断できない）のどれか。normalize の2段目で判定する（「処理の流れ」を参照）。通らなかった訂正も observation にし、件数に数える。このフィールドがない古い行は `unknown` として読む
+- `scope`：その指示がどこまで通用するか。`project`（そのリポジトリでだけ通用する）か `user`（どのリポジトリでも通用する本人の好みや進め方）のどちらか。normalize の2段目で判定する。観点には、まとまりごとに `scope` の件数を渡す。このフィールドがない古い行は `null` として読む
+- `invocations`：発話のときに動いていた skill / agent。候補の `invocations` を、normalize が LLM を通さずにそのまま写す（形は「候補（candidate）の形式」を参照）。いまは観点に渡していない。使い方を SKILL.md に書く観点ができたら渡す。ログから読める事実で観点に依存しないので、共通形式に入れる。記録がない古い行は `null`、記録があって何も動いていなければ空の配列になる
+- `ref`：元の記録への参照
+- 以前の行にある `guidance_id` と `evidence` は読み捨てる。どちらもセルフレビューの取り込みのための項目で、取り込みはやめた
 - observation は観点に依存しない共通形式にする。観点固有の情報はここに足さない
-
-### セルフレビューの取り込み
-
-`arefine observe` は、セルフレビューの結果を標準入力から JSON で受け取り、zod で検証してから observation として `observations.jsonl` に追記する。LLM は呼ばない。
-
-```json
-{
-  "cwd": "/Users/me/works/repo",
-  "session": "…",
-  "findings": [
-    {
-      "guidance_id": "G-006",
-      "summary": "型アサーションを使わない",
-      "evidence": { "violation": "const user = data as User;", "fix": "const user = User.parse(data);" }
-    }
-  ]
-}
-```
-
-- 必須なのは `session` と `findings`、`findings` の各要素の `summary` だけ。指摘がなければ `findings` は空でよい
-- `cwd`：レビューしたリポジトリのフォルダ。省くと `arefine observe` を実行したフォルダになる。リポジトリは collect と同じく `git remote get-url origin` で求め、分からなければ何も追記せずに止める（`_unknown/` は run が処理しないので置かない）
-- `session`：セルフレビューを回したセッションの ID
-- `guidance_id`：引用した guidance ID（`G-006` の形）。対応するルールがなければ省く
-- `evidence`：省いてよい。`fix` だけ省くこともできる
-
-形が違えば、どの項目が違うかを示して止め、1件も追記しない。一部だけ追記すると、直して送り直したときに重複するため。
-
-observation の `id` は、リポジトリ・`session`・`guidance_id`・`summary`・`violation` から作るハッシュにする。同じ結果を2回渡しても1件のままにし、別のセッションでの同じ指摘は別に数える。collect が同じ発話を重複して数えず、別のセッションで同じことを言ったものは別々に数えるのと揃えた。`session` を必須にしているのは、省けると別の日に来た同じ指摘が1件にまとまり、繰り返し出ている指摘を少なく数えてしまうため。
 
 ### 保存場所
 
@@ -364,7 +314,7 @@ refiners/prevent/
 # refiner.yaml
 name: prevent
 description: 繰り返し出ている修正指示ごとに、同じ訂正を二度させないためにいちばん合う手段を選んで提案する
-inputs: [claude-session, codex-session, self-review]
+inputs: [claude-session, codex-session]
 default_enabled: false
 former_names: [lint]
 judge:
@@ -381,14 +331,14 @@ judge:
 
 `judge` を書かない観点は、observation が入るたびに呼ぶ（`threshold` と `rejudge_after` が 1、`flags` がない）。
 
-dispatch は、観点ごとに2回 `claude -p` を呼ぶ。1回目で、まだ渡していない observation（最大100件）を指示のまとまりに振り分ける（「指示のまとまり」を参照）。判定に回すまとまりがなければ、2回目は呼ばない。2回目は `SKILL.md` をシステムプロンプトにして観点を実行し、判定に回すまとまり（`due` が `true`）と判定済みのまとまり、それらに今回入った observation、判定に回す条件、config.yaml にあるその観点の設定を渡す。observation の `source` が観点の `inputs` にないものは渡さない。発話の `cwd` が残っていれば、そこを作業フォルダにして Read・Grep・Glob だけを使えるようにする。観点はリポジトリの AGENTS.md やリンターの設定を読めるが、ファイルは書き換えられない。observation は、指示が出たときの作業フォルダ（`cwd`）も付けて渡す。まとめ先の観点が、指示がどのリポジトリでの作業で出たかを見分けられるようにするため。
+dispatch は、観点ごとに2回 `claude -p` を呼ぶ。1回目で、まだ渡していない observation（最大100件）を指示のまとまりに振り分ける（「指示のまとまり」を参照）。判定に回すまとまりがなければ、2回目は呼ばない。2回目は `SKILL.md` をシステムプロンプトにして観点を実行し、判定に回すまとまり（`due` が `true`）と判定済みのまとまり、それらに今回入った observation、判定に回す条件、config.yaml にあるその観点の設定を渡す。まとまりには、前の実行で入った分も含めた observation の `landed`・`risk_kind`・`scope` ごとの件数も付ける。観点に渡す observation は今回入った分だけなので、前の実行で入った通らなかった訂正や印を、判定のときに見落とさないようにするため。observation の `source` が観点の `inputs` にないものは渡さない。発話の `cwd` が残っていれば、そこを作業フォルダにして Read・Grep・Glob だけを使えるようにする。観点はリポジトリの AGENTS.md やリンターの設定を読めるが、ファイルは書き換えられない。observation は、指示が出たときの作業フォルダ（`cwd`）も付けて渡す。まとめ先の観点が、指示がどのリポジトリでの作業で出たかを見分けられるようにするため。
 
 `former_names` は、名前を変えた観点の以前の名前。config.yaml で以前の名前を有効にしていると、run は観点を動かさず、新しい名前に書き換えるよう示す。
 
 観点が守る約束：
 
 - 出力は、判定の一覧（`judgments`）、提案が取り入れられたと確かめたまとまり（`resolved`）、提案の一覧（`proposals`）
-- 判定には、まとまりの id、対応する guidance ID、取り入れられたかを次の判定で確かめられるか（`trackable`）、観点が次の判定で使う記録（`state`）を含める。コアは `state` の中身を読まずに registry.json に保存し、次の実行でそのまま観点に渡す
+- 判定には、まとまりの id、取り入れられたかを次の判定で確かめられるか（`trackable`）、観点が次の判定で使う記録（`state`）を含める。コアは `state` の中身を読まずに registry.json に保存し、次の実行でそのまま観点に渡す
 - 各提案にタイトル（`title`）、根拠になったまとまりの id（`groups`）、Markdown で書いた変更案（`change`）を含める。コアがこれを `reports/<日付>.md` にまとめる。根拠には、まとまりの件数と、それが何セッションにまたがるかを書き、まとまりに入っている observation の id を前の実行の分も含めて載せる
 - 観点は自分でファイルを書けないので、状態は判定の `state` に入れて返す（コアの observations.jsonl は書き換えない）
 - 既定の観点もすべて `default_enabled: false`。使う人が明示的に有効化する
@@ -405,8 +355,7 @@ dispatch は、観点ごとに2回 `claude -p` を呼ぶ。1回目で、まだ�
     {
       "id": "I-001",
       "summary": "コンポーネントで fetch を直接呼ばない",
-      "guidance_id": null,
-      "observation_ids": ["obs_1f0c…_1", "obs_7a2e…_1", "obs_review_a7ca…"],
+      "observation_ids": ["obs_1f0c…_1", "obs_7a2e…_1", "obs_9b3d…_2"],
       "judged_at": "2026-11-06T03:00:00.000Z",
       "count_at_judgment": 3,
       "trackable": true,
@@ -420,7 +369,6 @@ dispatch は、観点ごとに2回 `claude -p` を呼ぶ。1回目で、まだ�
 
 - `id`：コアが `I-001` から連番で振る
 - `summary`：指示の中身を「〜する」「〜しない」の形で書いた1文。振り分けのときに LLM が書く
-- `guidance_id`：観点が判定のときに AGENTS.md と照らし合わせて入れる。セッションログからの observation は guidance ID を持たないので、まとまりの鍵には使わない
 - `observation_ids`：まとまりに入った observation。件数はコアがここから数える
 - `judged_at`・`count_at_judgment`：観点が最後に判定した日時と、そのときの件数。観点が判定を返したときにコアが書く
 - `trackable`・`resolved_at`：提案が取り入れられたかを確かめる対象か、取り入れを確かめた日時（「最初の観点：再発防止」を参照）
@@ -517,7 +465,6 @@ checkout: ~/works/acme-workspace
 - 観点は上の段から順に当てはまるかを問い、当てはまる中でいちばん強く、入れる手間と副作用が指示の重さに見合う手段を選ぶ。選ばなかった上の段には、理由を添える
 - すでに指示ファイルに書いてあるのに繰り返し出ている指示や、通らなかった訂正（`landed` が `no`）があるまとまりは、指示ファイルより上の段から選ぶ。`risk_kind` が付いたまとまりは、指示ファイルに書くだけの提案にしない
 - 手段を選ぶ前に、作業フォルダ（まとめ先なら下のリポジトリも）とユーザー単位の、指示ファイル・hook・permissions・リンター・テスト・CI の設定を読む。すでにある仕組みで止まっている指示は提案にせず、`state` に `already-enforced` と残す。仕組みがあるのに指示が出ていても、指示が仕組みより前に出ていたり、AI がすでに従っていたのに人が言い直したりしていることがある。穴を埋める提案は、仕組みが覆っていない操作や範囲を observation から名指しできるときだけにする
-- guidance ID：AGENTS.md / CLAUDE.md の各ルールに `[G-012]` のような見える ID を付け、セルフレビューが ID を引用して違反を報告できるようにする（「guidance ID の振り方」を参照）
 - 状態：指示のまとまりごとの判定を registry.json の `state` に残す（「指示のまとまり」を参照）。`state` は `mechanism`（上の手段か、提案にしなかったときの `already-enforced`・`none`）・`reason`・`target`（置き場所）・`tools`（判定で頼った道具の version）を持つ
 - 判定するのは、まだ判定していないまとまりで件数が `threshold`（既定 3）以上になったか、`stated_as_rule` が `true` か `risk_kind` が `null` でない observation が入ったときと、判定済みのまとまりで件数が `count_at_judgment` から `rejudge_after`（既定 3）件以上増えたときで、refiner.yaml の `judge` に書く。ほかに、観点を呼んだときに `state.tools` の道具の version が変わっていれば、観点が判定し直す
 - `lint` から `prevent` に名前を変えると、registry.json の置き場所も変わる。前のまとまりと判定は引き継がず、observation を最初から振り分け直して判定し直す。まとまりの id は振り直しになる。振り分け直すと、前は 1 つだったまとまりが 2 つに分かれたり、別々だったものが 1 つにまとまったりすることがある。分かれて件数が `threshold` を下回ったまとまりは、前に提案に出ていても「様子を見る指示」に戻る
@@ -562,16 +509,6 @@ checkout: ~/works/acme-workspace
 
 提案を取り入れた割合は、提案した仕組みがファイルに入ったかで測る。permissions・hook・既存のリンターのルール・テスト・CI・skill・rule・指示ファイルの文面のように、入ったかをファイルから確かめられる手段で、まだ入っていないまとまりを `trackable` にする。構造の変更と定期実行は、確かめ方を `state.target` に書けるときだけ `trackable` にする。次にそのリポジトリで観点を呼んだとき、`state.target` の仕組みが入っていれば、観点が `resolved` で返し、コアが `resolved_at` を書く。コアは、判定したまとまりの数と、`trackable` のうち `resolved_at` があるものの割合をレポートに出す。
 
-### guidance ID の振り方
-
-- 振る対象は、各リポジトリの AGENTS.md と、ルールを直接書いている CLAUDE.md。`@AGENTS.md` のように読み込むだけの CLAUDE.md には振らない
-- 振るのは AI に守らせたいルールの行だけ。構成の説明やコマンドの一覧のような、ルールでない行には振らない
-- 形は行頭の `[G-001]`。番号は3桁で、リポジトリの中で通し番号にする
-- 文面を直しても番号は変えない。消したルールの番号は使い回さず、新しいルールには使っている最大の番号の次を振る
-- ユーザー単位の `~/.claude/CLAUDE.md` などは、プロジェクトに導入するときにあらためて決める
-
-このリポジトリの AGENTS.md に最初に振った。
-
 ## リポジトリ構成案
 
 コア（CLI）、観点、エージェント向けの配布物を分けて置く。エージェント固有のもの（ログ形式の読み取り、hook）は `sources/` と `plugin/` に閉じ込める。
@@ -585,7 +522,7 @@ arefine/
 ├── packages/
 │   └── core/                 # arefine CLI（TypeScript / Node）
 │       ├── src/
-│       │   ├── sources/      # claude-code / codex / self-review のアダプタ
+│       │   ├── sources/      # claude-code / codex のアダプタ
 │       │   ├── pipeline/     # collect・normalize・dispatch・report
 │       │   ├── config/       # ユーザー・プロジェクト設定の読み込み
 │       │   └── schedule/     # launchd の plist の書き出し
@@ -631,22 +568,19 @@ arefine/
 - 外から読む JSON は zod で検証する。observation や refiner.yaml を外部の観点と共有するときに、`z.toJSONSchema` で形式を公開できるため
 - AskUserQuestion への回答も候補に含める（「処理の流れ」を参照）
 - 最初の観点は、再発防止の観点 `prevent`。ディレクトリは `refiners/prevent/`、config.yaml のキーも `prevent` にする。はじめはリンターで止める提案だけを出す `lint` として作ったが、ほとんどの提案が指示ファイルへの書き足しになったので、手段を選ぶ観点に広げて名前も改めた（「最初の観点：再発防止」を参照）
-- AGENTS.md・CLAUDE.md の各ルールに guidance ID を振る作業は M2 に含める
 - LLM の呼び出し（normalize の2段目と観点の実行）には、ひとまず sonnet を使う。レポートの中身を見て変える
 - 設定ファイル（config.yaml・refiner.yaml）は YAML で書く。手で直す設定なのでコメントを書けることを優先した。JSON はコメントを書けず、JSONC と TOML は YAML と同じく読み込みに依存が要るうえ、TOML は周りのツールで使う例が少ない。エディタの補完は、YAML でも `# yaml-language-server: $schema=…` で JSON Schema を指定すれば使える
 - normalize の2段目は、候補を1件ずつ LLM に渡す。まとめて渡すと、一緒に並んだ候補によって observation になるかどうかが変わるため。費用は3〜4倍になる。呼び出しは順に行い、同時には呼ばない（「処理の流れ」を参照）
 - 1回の実行で LLM に使う金額の上限は、既定で1ドル。config.yaml の `budget_usd` で変えられる（「設定」を参照）
 - リポジトリが分からない候補（`_unknown/`）は normalize しない（「処理の流れ」を参照）
-- guidance ID は各リポジトリの AGENTS.md のルールに `[G-001]` の形で振る（「guidance ID の振り方」を参照）
-- observation の `evidence` は M2 では持たず、M3 のセルフレビュー取り込みで足す（「observation の形式」を参照）
-- セルフレビューの結果は `arefine observe` に JSON で渡し、`source: self-review` の observation にする。同じ結果を送り直しても重複しないよう、`id` は `session` を含む中身から作り、`session` は必須にする（「セルフレビューの取り込み」を参照）
+- セルフレビューの取り込み（`arefine observe`）と、guidance ID を観点の判定に結びつける仕組みは消した。一度も使われないまま、observation に項目を足すたびに直す手間だけがかかっていたため。AGENTS.md のルールの `[G-001]` の番号は、人がルールを番号で指すのに使うので残す
 - 定期実行の頻度は既定で1日1回。config.yaml の `schedule` で `weekly` にも変えられる（「定期実行」を参照）
 - 定期実行の時刻は既定で 3:00。`schedule` を頻度と時刻の組に広げず、`schedule_time` という別のキーにする。`schedule: daily` だけの設定ファイルをそのまま読め、時刻を誤ったときのエラーにもキー名が出るため。weekly の曜日は月曜のままにし、選べるようにはしない。曜日を変えたいという必要がまだ出ていないため（「設定」を参照）
 - 定期実行は launchd で行う。Label はほかの人に配る前提で、ほかのジョブと名前がぶつからない逆ドメインの形 `com.github.sena-m09.arefine.run` にする。plist は `~/Library/LaunchAgents/com.github.sena-m09.arefine.run.plist`、出力は `~/.arefine/logs/run.log` に置く。登録は利用者が `launchctl bootstrap` で行う（「定期実行」を参照）
 - collect と run は `~/.arefine/run.lock` で同時に1つしか動かさない（「定期実行」を参照）
 - 人がルールとして言い切った指示は、件数が `threshold` に届いていなくても prevent 観点が提案にする。言い切りかどうかは normalize で observation の `stated_as_rule` に残す（「最初の観点：再発防止」を参照）
 - 言い切っていなくても、取り返しのつかない操作や情報の漏れにつながる指示は、件数が `threshold` に届いていなくても prevent 観点が提案にする。どの種類に当たるかは、normalize で observation の `risk_kind` に、3種類の一覧から選ばせて残す。架空の候補と手元の実際の候補をそれぞれ5回処理し直し、判定が揃うことを確かめた（「最初の観点：再発防止」を参照）
-- 観点の件数は、中身が同じ指示の observation を実行をまたいで集めた「指示のまとまり」で数える。guidance ID はセッションログからの observation が持たないので、鍵にしない（「指示のまとまり」を参照）
+- 観点の件数は、中身が同じ指示の observation を実行をまたいで集めた「指示のまとまり」で数える（「指示のまとまり」を参照）
 - 件数は observation の数で数え、セッションの数では数えない。レポートの根拠には、件数が何セッションにまたがるかを並べて載せる（「指示のまとまり」を参照）
 - まとまりへの振り分けは、観点の実行とは別の sonnet の呼び出しで行う。手元の observation で測ると、別に呼べば言い換えの組 16 組をすべて同じまとまりに入れられた。観点の実行と同じ呼び出しで振り分けさせると、1回しか出ていない指示 40 件を「その他」の1つのまとまりに入れてしまった。haiku は sonnet より速くならず、出力の形を誤ることと、別の指示を1つにまとめすぎることがあった
 - registry.json はコアが書く。まとまりと件数はコアが持ち、観点の判定は `state` として中身を読まずに預かる。観点は Read・Grep・Glob しか使えず、件数の足し算を LLM に任せるとずれるため（「観点の仕様と設定」を参照）
@@ -656,7 +590,7 @@ arefine/
 - `arefine` は PATH に入れて使う前提にし、知らせる文面に `arefine ack` をそのまま載せる
 - 定期実行が失敗したときだけ、macOS の通知を `osascript` で出す。plist から sh 経由で起動して終了コードを見るので、Node が見つからない場合も拾える。本文は「失敗しました。ログ: …」だけ。有効な観点がないまま定期実行が動いたときは、定期実行のときだけ失敗とする（「定期実行」を参照）
 - 候補に、発話の前後のやり取り・直前の AI の Bash のコマンド・動いていた skill / agent・読み込まれていた指示ファイルを持たせる。collect は新しく書き込まれたログを先頭から読み直し、最後の発話は次の発話が来るか 30 分たつまで候補にしない（「処理の流れ」「候補（candidate）の形式」を参照）
-- 動いていた skill / agent は、observation にも `invocations` として写し、観点ごとに出し分けずにすべての観点に渡す。ログから読める事実で観点に依存しないので、共通形式に入れても [G-002] に反しない。観点ごとに出し分けると、コアが観点の中身を知ることになる。skill は名前と一緒に置かれたフォルダを持たせる。名前だけでは、リポジトリの中の skill とユーザー単位の skill を見分けられないため
+- 動いていた skill / agent は、observation にも `invocations` として写す。観点には、使い方を SKILL.md に書く観点ができるまで渡さない。渡すときは、観点ごとに出し分けずにすべての観点に渡す。ログから読める事実で観点に依存しないので、共通形式に入れても [G-002] に反しない。観点ごとに出し分けると、コアが観点の中身を知ることになる。skill は名前と一緒に置かれたフォルダを持たせる。名前だけでは、リポジトリの中の skill とユーザー単位の skill を見分けられないため
 - 読み込まれていた指示ファイルは、パスと種別だけを候補に持たせ、observation には写さない。ログは一定期間で消え、あとから取り直せないので、使い道が固まる前から記録しておく
 - normalize の2段目に、発話の前後のやり取りを渡す。前後のやり取りは、発話が何に向けたものかを知るためだけに使う。次の作業を頼んだだけの発話と、方針の提案への了承は拾わない（「処理の流れ」を参照）
 - observation に、訂正が通ったか（`landed`）を持たせる。通ったかは人の次の発話までで決め、次の発話がない候補と AI の返答が空の候補はコードで `unknown` にする。通らなかった訂正も observation にし、件数に数える（「処理の流れ」「observation の形式」を参照）

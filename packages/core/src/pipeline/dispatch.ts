@@ -23,12 +23,12 @@ landed は、その指示が AI に通ったかです。yes は AI が直して�
 scope は、その指示がどこまで通用するかです。project はそのリポジトリでだけ通用するもの、user はどのリポジトリでも通用する本人の好みや進め方、null は判定していない古いものです。
 指示のまとまりは、中身が同じ指示の observation を、実行をまたいで集めたものです。
 判定に回すまとまりと、前に判定したまとまりだけを渡します。判定に回すかは、この観点の refiner.yaml の judge に書いた条件（件数・observation の印・判定し直す件数）で aRefine が決め、due に入れます。
-id（I-001 など）、指示の中身の 1 文（summary）、対応する guidance ID（guidance_id）、これまでの件数（count）、今回入った件数（added）、判定に回すか（due）、これまでの observation の scope ごとの件数（scopes。unknown は scope が null の件数）を持ちます。
+id（I-001 など）、指示の中身の 1 文（summary）、これまでの件数（count）、今回入った件数（added）、判定に回すか（due）と、前の実行で入った分も含めた observation の集計を持ちます。集計は、landed ごとの件数（landed）、risk_kind ごとの件数（risk_kinds）、scope ごとの件数（scopes。unknown は scope が null の件数）です。
 前に判定したまとまりには、判定した日時（judged_at）、そのときの件数（count_at_judgment）、取り入れられたかを確かめる対象か（trackable）、取り入れを確かめた日時（resolved_at）、この観点が残した記録（state）も付きます。
 作業フォルダがあるときは、Read・Grep・Glob でそのリポジトリのファイルを読めます。ファイルは書き換えません。
 
 返すもの：
-- judgments：今回判定したまとまり。group はまとまりの id、guidance_id は対応する guidance ID（G-012 の形。なければ null）。state には、この観点が次の判定で使う記録を入れます。aRefine は state の中身を読まずに保存し、次の実行でそのまま渡します。trackable は、提案が取り入れられたかを次の判定で確かめられるなら true にします
+- judgments：今回判定したまとまり。group はまとまりの id です。state には、この観点が次の判定で使う記録を入れます。aRefine は state の中身を読まずに保存し、次の実行でそのまま渡します。trackable は、提案が取り入れられたかを次の判定で確かめられるなら true にします
 - resolved：前に判定したまとまりのうち、提案が取り入れられたと確かめられたものの id
 - proposals：提案。title は提案を一言で表す見出し、groups は根拠にしたまとまりの id、change は Markdown で書いた変更案で、そのまま人が読むレポートに載ります
 提案することがなければ proposals は空にします。`;
@@ -37,7 +37,6 @@ const RefinerOutput = z.object({
   judgments: z.array(
     z.object({
       group: z.string(),
-      guidance_id: z.string().nullable(),
       trackable: z.boolean(),
       state: z.record(z.string(), z.unknown()),
     }),
@@ -232,14 +231,19 @@ function isDue(group: Group, added: readonly Observation[], judge: Refiner["judg
 }
 
 function groupForPrompt(group: Group, added: number, due: boolean, known: ReadonlyMap<string, Observation>) {
+  const members = group.observation_ids.flatMap((id) => known.get(id) ?? []);
   const scopes = group.observation_ids.map((id) => known.get(id)?.scope ?? null);
+  const countOf = <T>(values: T[], value: T) => values.filter((item) => item === value).length;
+  const landed = members.map((observation) => observation.landed);
+  const risks = members.map((observation) => observation.risk_kind);
   const base = {
     id: group.id,
     summary: group.summary,
-    guidance_id: group.guidance_id,
     count: group.observation_ids.length,
     added,
     due,
+    landed: { yes: countOf(landed, "yes"), no: countOf(landed, "no"), unknown: countOf(landed, "unknown") },
+    risk_kinds: { "data-loss": countOf(risks, "data-loss"), leak: countOf(risks, "leak"), outbound: countOf(risks, "outbound") },
     scopes: {
       project: scopes.filter((scope) => scope === "project").length,
       user: scopes.filter((scope) => scope === "user").length,
@@ -259,7 +263,7 @@ function groupForPrompt(group: Group, added: number, due: boolean, known: Readon
 }
 
 function observationForPrompt(group: string, observation: Observation) {
-  const { id: _id, repo: _repo, ref: _ref, ...rest } = observation;
+  const { id: _id, repo: _repo, ref: _ref, invocations: _invocations, ...rest } = observation;
   return { group, ...rest };
 }
 

@@ -7,7 +7,7 @@ import type { Invocation, Invocations } from "../pipeline/observation.ts";
 
 export type UtteranceKind = "prompt" | "answer";
 
-export type UtteranceRecord = {
+type UtteranceRecord = {
   id: string;
   kind: UtteranceKind;
   at: string;
@@ -26,13 +26,13 @@ export type Utterance = UtteranceRecord & {
   instructions: InstructionFile[];
 };
 
-export type SessionTurn = {
+type SessionTurn = {
   utterance: Utterance;
   start: number;
   answered: boolean;
 };
 
-export type SessionLog = {
+type SessionLog = {
   turns: SessionTurn[];
   unreadableStarts: number[];
   end: number;
@@ -41,7 +41,7 @@ export type SessionLog = {
 
 type ToolUse = { id: string; name: string; input: unknown };
 
-export type ParsedLine =
+type ParsedLine =
   | { kind: "utterance"; utterance: UtteranceRecord }
   | { kind: "unreadable" }
   | { kind: "slash"; name: string; args: string }

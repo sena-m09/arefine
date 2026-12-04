@@ -1,6 +1,6 @@
 import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 
-export type ReadResult = {
+type ReadResult = {
   lines: string[];
   nextOffset: number;
 };

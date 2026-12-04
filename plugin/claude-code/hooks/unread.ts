@@ -28,7 +28,7 @@ export function sessionStartOutput(input: string, env: NodeJS.ProcessEnv, fallba
   });
 }
 
-export function findUnread(dir: string): Unread {
+function findUnread(dir: string): Unread {
   const readUntil = readMark(join(dir, "reports", "read.json"));
   const entries = reportEntries(join(dir, "reports", "index.jsonl")).filter(
     (entry) => readUntil === null || entry.at > readUntil,
