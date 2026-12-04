@@ -13,6 +13,7 @@ import { observationsFile } from "./observation.ts";
 import type { NormalizeResult } from "./normalize.ts";
 import { BUILTIN_REFINERS_DIR, enabledRefiners } from "./refiners.ts";
 import type { MissingRefiner } from "./refiners.ts";
+import { appendProposals } from "./proposals.ts";
 import { writeRegistry } from "./registry.ts";
 import { writeReport } from "./report.ts";
 
@@ -98,6 +99,20 @@ export function run(env: NodeJS.ProcessEnv, options: RunOptions): RunSummary {
       options.now,
     );
     for (const result of dispatched) {
+      appendProposals(
+        dir,
+        result.refiner,
+        result.proposals.map((proposal) => ({
+          at: options.now.toISOString(),
+          title: proposal.title,
+          change: proposal.change,
+          groups: proposal.groups.map((group) => group.id),
+          files: proposal.files,
+          delivery: proposal.delivery,
+          risky: proposal.risky,
+          workdir: result.workdir,
+        })),
+      );
       if (result.registry !== null) {
         writeRegistry(dir, result.refiner, result.registry);
       }

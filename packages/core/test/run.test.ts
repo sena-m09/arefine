@@ -198,7 +198,7 @@ type RefinerInput = { groups: z.infer<typeof RefinerGroup>[]; observations: z.in
 type RefinerReply = {
   judgments: { group: string; trackable: boolean; state: Record<string, unknown> }[];
   resolved: string[];
-  proposals: { title: string; groups: string[]; change: string }[];
+  proposals: { title: string; groups: string[]; change: string; files: string[]; delivery: "pr" | "issue" }[];
 };
 type Refine = (input: RefinerInput) => RefinerReply;
 
@@ -258,6 +258,8 @@ function proposeForAdded({ groups }: RefinerInput): RefinerReply {
         title: "fetch を lint で止める",
         groups: groups.filter((group) => group.added > 0).map((group) => group.id),
         change: "no-restricted-globals で止める",
+        files: ["/home/user/example/.oxlintrc.json"],
+        delivery: "pr",
       },
     ],
   };
@@ -777,6 +779,34 @@ describe("arefine run", () => {
     const summary = run({ repo: "acme/app" });
 
     expect(summary.repos.map(({ repo }) => repo)).toEqual(["acme/workspace"]);
+  });
+
+  test("観点の提案は、書き換えるファイル・出し方・観点が読んだ作業フォルダと一緒に記録し、次の publish で読めるようにする", () => {
+    const { home, repoDir, addCandidates, run } = setup();
+    const checkout = join(home, "..", "acme-workspace");
+    mkdirSync(checkout);
+    addCandidates("共有のブランチに force push しないで");
+    writeFileSync(join(repoDir, "config.yaml"), `checkout: ${checkout}\n`);
+
+    run();
+
+    expect(
+      readFileSync(join(repoDir, "refiners", "sample", "proposals.jsonl"), "utf8")
+        .trim()
+        .split("\n")
+        .map((line): unknown => JSON.parse(line)),
+    ).toEqual([
+      {
+        at: RUN_AT,
+        title: "fetch を lint で止める",
+        change: "no-restricted-globals で止める",
+        groups: ["I-001"],
+        files: ["/home/user/example/.oxlintrc.json"],
+        delivery: "pr",
+        risky: true,
+        workdir: checkout,
+      },
+    ]);
   });
 
   test("リポジトリごとの config.yaml に checkout を書くと、観点にはそのフォルダを作業フォルダとして読ませる", () => {

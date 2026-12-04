@@ -6,6 +6,8 @@ import { claudeLlm } from "./llm/claude.ts";
 import { collect } from "./pipeline/collect.ts";
 import type { CollectSummary } from "./pipeline/collect.ts";
 import { withLock } from "./pipeline/lock.ts";
+import { planPublish } from "./pipeline/publish.ts";
+import type { PublishSection } from "./pipeline/publish.ts";
 import type { Locked } from "./pipeline/lock.ts";
 import { resolveRepo } from "./pipeline/repo.ts";
 import { run } from "./pipeline/run.ts";
@@ -21,16 +23,23 @@ const USAGE = `arefine - コーディングエージェントのセッション�
 コマンド:
   collect        セッションログの新しい分から人間の発話を取り出し、候補として保存する
   run            collect のあと、候補から修正指示を拾い、有効な観点の提案をレポートにまとめる
+  publish        観点の提案のうち、PR や issue として出すものを表示する。いまは --dry-run だけに対応している
   schedule       run を launchd から定期実行するための plist を書き出し、登録と解除の手順を表示する
   ack            いまいるリポジトリの提案を、すべて読んだことにする。セッションの開始時に知らせなくなる
 
 オプション:
-  --repo <owner/name>  run で処理するリポジトリ、ack で読んだことにするリポジトリを1つに絞る。git remote の origin と同じ名前で指定する
+  --repo <owner/name>  run で処理するリポジトリ、publish で表示するリポジトリ、ack で読んだことにするリポジトリを1つに絞る。git remote の origin と同じ名前で指定する
+  --dry-run            publish で、PR も issue も作らずに、出すものを表示するだけにする
   -h, --help           この使い方を表示する
 `;
 
 const { values, positionals } = parseArgs({
-  options: { help: { type: "boolean", short: "h" }, repo: { type: "string" }, scheduled: { type: "boolean" } },
+  options: {
+    help: { type: "boolean", short: "h" },
+    repo: { type: "string" },
+    scheduled: { type: "boolean" },
+    "dry-run": { type: "boolean" },
+  },
   allowPositionals: true,
   strict: false,
 });
@@ -42,7 +51,7 @@ if (values.help || command === undefined) {
   process.stdout.write(USAGE);
 } else if (command === "collect") {
   guard(() => exclusive(() => printCollected(collect(process.env))));
-} else if ((command === "run" || command === "ack") && values.repo !== undefined && typeof values.repo !== "string") {
+} else if ((command === "run" || command === "ack" || command === "publish") && values.repo !== undefined && typeof values.repo !== "string") {
   process.stderr.write("--repo には owner/name の形でリポジトリを指定してください。\n");
   process.exitCode = 1;
 } else if (command === "run") {
@@ -60,6 +69,12 @@ if (values.help || command === undefined) {
       ),
     ),
   );
+} else if (command === "publish" && values["dry-run"] !== true) {
+  process.stderr.write("PR と issue を作る処理はまだありません。arefine publish --dry-run で、出すものを確かめられます。\n");
+  process.exitCode = 1;
+} else if (command === "publish") {
+  const repo = typeof values.repo === "string" ? values.repo : undefined;
+  guard(() => printPublish(planPublish(process.env, repo === undefined ? {} : { repo })));
 } else if (command === "schedule") {
   guard(() => printSchedule());
 } else if (command === "ack") {
@@ -85,6 +100,36 @@ function exclusive(action: () => void): void {
       `別の arefine${locked.holder === null ? "" : `（pid ${locked.holder}）`}が動いているため、何もせずに終わります。\n終わってからもう一度実行してください。動いていないのにこの表示が続くなら、${locked.file} を削除してください。\n`,
     );
   }
+}
+
+function printPublish(sections: PublishSection[]): void {
+  if (sections.length === 0) {
+    process.stdout.write("出す候補の提案はまだありません。提案は、観点が次に判定したときから記録します。\n");
+    return;
+  }
+  for (const { repo, items } of sections) {
+    process.stdout.write(`${repo} の提案\n\n`);
+    for (const item of items) {
+      const groups = item.groups.length === 0 ? "" : `（${item.groups.join("・")}）`;
+      const kind = item.kind === "pr" ? "Draft PR" : "issue";
+      const lines = [
+        `・${item.title}${groups}`,
+        ...(item.skip === null
+          ? [
+              `  ${kind} を ${item.target ?? ""} に、アカウント ${item.account ?? ""} で出します。`,
+              `  書き換えるファイル: ${item.files.join("、")}`,
+              ...item.notes.map((note) => `  ${note}`),
+              ...item.warnings.map((warning) => `  注意: ${warning}`),
+              "  本文:",
+              ...item.change.trim().split("\n").map((line) => `    ${line}`),
+            ]
+          : [`  出しません: ${item.skip}`]),
+        "",
+      ];
+      process.stdout.write(`${lines.join("\n")}\n`);
+    }
+  }
+  process.stdout.write("試し実行なので、PR も issue も作っていません。\n");
 }
 
 function printSchedule(): void {

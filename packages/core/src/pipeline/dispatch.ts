@@ -5,6 +5,7 @@ import type { Budget } from "./budget.ts";
 import { parseJson, readNewLineEntries } from "./jsonl.ts";
 import { Observation, observationsFile, readObservations } from "./observation.ts";
 import { readProgress, writeProgress } from "./progress.ts";
+import { Delivery } from "./proposals.ts";
 import type { Refiner } from "./refiners.ts";
 import { requestGrouping } from "./group.ts";
 import { EMPTY_REGISTRY, applyGrouping, applyJudgments, readRegistry, registryStats } from "./registry.ts";
@@ -30,7 +31,7 @@ id（I-001 など）、指示の中身の 1 文（summary）、これまでの�
 返すもの：
 - judgments：今回判定したまとまり。group はまとまりの id です。state には、この観点が次の判定で使う記録を入れます。aRefine は state の中身を読まずに保存し、次の実行でそのまま渡します。trackable は、提案が取り入れられたかを次の判定で確かめられるなら true にします
 - resolved：前に判定したまとまりのうち、提案が取り入れられたと確かめられたものの id
-- proposals：提案。title は提案を一言で表す見出し、groups は根拠にしたまとまりの id、change は Markdown で書いた変更案で、そのまま人が読むレポートに載ります
+- proposals：提案。title は提案を一言で表す見出し、groups は根拠にしたまとまりの id、change は Markdown で書いた変更案で、そのまま人が読むレポートに載ります。files は、提案どおりに直すと書き換えたり新しく作ったりするファイルの絶対パスです。作業フォルダの外のファイル（ユーザー単位の設定など）も書きます。delivery は、提案を出す形です。ファイルを書き換えれば済む提案は pr、入れ方を人が決める必要がある提案は issue にします
 提案することがなければ proposals は空にします。`;
 
 const RefinerOutput = z.object({
@@ -42,7 +43,15 @@ const RefinerOutput = z.object({
     }),
   ),
   resolved: z.array(z.string()),
-  proposals: z.array(z.object({ title: z.string().min(1), groups: z.array(z.string()), change: z.string().min(1) })),
+  proposals: z.array(
+    z.object({
+      title: z.string().min(1),
+      groups: z.array(z.string()),
+      change: z.string().min(1),
+      files: z.array(z.string()),
+      delivery: Delivery,
+    }),
+  ),
 });
 export type RefinerOutput = z.infer<typeof RefinerOutput>;
 
@@ -51,6 +60,7 @@ export type DispatchResult = {
   due: number;
   watch: WatchedGroup[];
   proposals: GroupedProposal[];
+  workdir: string | null;
   pending: number;
   costUsd: number;
   error: string | null;
@@ -74,6 +84,7 @@ export function dispatchRepo(
     observations: 0,
     due: 0,
     watch: [],
+    workdir: null,
     proposals: [],
     pending: 0,
     costUsd: 0,
@@ -200,13 +211,13 @@ export function dispatchRepo(
   if (!output.success) {
     return { ...failed, costUsd, error: `観点 ${refiner.name} の出力が想定した形式ではありません` };
   }
-  const sessionOf = new Map([...known].map(([id, observation]) => [id, observation.ref.session]));
-  const judged = applyJudgments(grouped.registry, output.data, now, sessionOf);
+  const judged = applyJudgments(grouped.registry, output.data, now, known);
   return {
     observations: observations.length,
     due: due.size,
     watch,
     proposals: judged.proposals,
+    workdir: cwd ?? null,
     pending: pending + judged.registry.unassigned.length,
     costUsd,
     error: null,

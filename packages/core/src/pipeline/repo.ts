@@ -13,6 +13,17 @@ export function repoFromRemoteUrl(url: string): string | null {
   return `${match[1]}/${match[2]}`;
 }
 
+export function repoRoot(cwd: string): string | null {
+  try {
+    return execFileSync("git", ["-C", cwd, "rev-parse", "--show-toplevel"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+  } catch {
+    return null;
+  }
+}
+
 function originUrl(cwd: string): string | null {
   try {
     return execFileSync("git", ["-C", cwd, "remote", "get-url", "origin"], {
