@@ -42,7 +42,7 @@ function setup() {
         [
           {
             refiner: "prevent",
-            proposals: Array.from({ length: proposals }, (_, i) => ({ title: `提案 ${i + 1}`, change: "直す", groups: [] })),
+            proposals: Array.from({ length: proposals }, (_, i) => ({ title: `提案 ${i + 1}`, change: "直す", files: [], delivery: "pr" as const, risky: false, groups: [] })),
             watch: Array.from({ length: watched }, (_, i) => ({ id: `I-00${i + 1}`, summary: "fetch を直接呼ばないで", count: 1, sessions: 1 })),
             stats: null,
           },

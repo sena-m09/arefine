@@ -4,6 +4,8 @@ import { z } from "zod";
 import type { RefinerOutput } from "./dispatch.ts";
 import type { GroupingOutput } from "./group.ts";
 import { parseJson } from "./jsonl.ts";
+import type { Observation } from "./observation.ts";
+import type { Delivery } from "./proposals.ts";
 import { writeJsonAtomic } from "./progress.ts";
 
 const Group = z.object({
@@ -29,6 +31,9 @@ export const EMPTY_REGISTRY: Registry = { groups: [], unassigned: [] };
 export type GroupedProposal = {
   title: string;
   change: string;
+  files: string[];
+  delivery: Delivery;
+  risky: boolean;
   groups: { id: string; observation_ids: string[]; sessions: number }[];
 };
 
@@ -115,7 +120,7 @@ export function applyJudgments(
   registry: Registry,
   output: RefinerOutput,
   now: Date,
-  sessionOf: ReadonlyMap<string, string>,
+  observations: ReadonlyMap<string, Observation>,
 ): { registry: Registry; proposals: GroupedProposal[] } {
   const judgedAt = now.toISOString();
   const judgments = new Map(output.judgments.map((judgment) => [judgment.group, judgment]));
@@ -139,22 +144,25 @@ export function applyJudgments(
         : group,
     );
   const byId = new Map(groups.map((group) => [group.id, group]));
-  const proposals = output.proposals.map((proposal) => ({
-    title: proposal.title,
-    change: proposal.change,
-    groups: [...new Set(proposal.groups)].flatMap((id) => {
+  const proposals = output.proposals.map((proposal) => {
+    const members = [...new Set(proposal.groups)].flatMap((id) => {
       const group = byId.get(id);
-      return group === undefined
-        ? []
-        : [
-            {
-              id,
-              observation_ids: group.observation_ids,
-              sessions: new Set(group.observation_ids.flatMap((observation) => sessionOf.get(observation) ?? [])).size,
-            },
-          ];
-    }),
-  }));
+      return group === undefined ? [] : [group];
+    });
+    const observed = members.flatMap((group) => group.observation_ids.flatMap((id) => observations.get(id) ?? []));
+    return {
+      title: proposal.title,
+      change: proposal.change,
+      files: proposal.files,
+      delivery: proposal.delivery,
+      risky: observed.some((observation) => observation.risk_kind !== null),
+      groups: members.map((group) => ({
+        id: group.id,
+        observation_ids: group.observation_ids,
+        sessions: new Set(group.observation_ids.flatMap((id) => observations.get(id)?.ref.session ?? [])).size,
+      })),
+    };
+  });
   return { registry: { ...registry, groups }, proposals };
 }
 
