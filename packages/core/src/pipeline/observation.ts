@@ -21,7 +21,7 @@ export const Observation = z.object({
   id: z.string(),
   at: z.string(),
   source: Source,
-  repo: z.string(),
+  repo: z.string().nullable(),
   cwd: z.string(),
   summary: z.string(),
   stated_as_rule: z.boolean().default(false),

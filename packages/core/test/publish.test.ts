@@ -72,6 +72,20 @@ describe("arefine publish --dry-run", () => {
     ]);
   });
 
+  test("ユーザー単位の設定への提案は、書き換えるファイルがあるリポジトリに出す予定にする", () => {
+    const { env, home, workspace, writeConfig } = setup();
+    writeConfig("acme/workspace", "publish:\n  account: alice\n");
+    mkdirSync(join(home, "_user", "refiners", "prevent"), { recursive: true });
+    writeFileSync(
+      join(home, "_user", "refiners", "prevent", "proposals.jsonl"),
+      `${JSON.stringify({ at: "2026-11-06T00:30:00.000Z", title: "報告の書き方を AGENTS.md に書く", change: "書き足す", groups: ["I-001"], files: [join(workspace, "AGENTS.md")], delivery: "pr", risky: false, workdir: workspace })}\n`,
+    );
+
+    expect(planPublish(env).map(({ repo, items }) => ({ repo, items: items.map(({ target, files, skip }) => ({ target, files, skip })) }))).toEqual([
+      { repo: "ユーザー単位の設定", items: [{ target: "acme/workspace", files: ["AGENTS.md"], skip: null }] },
+    ]);
+  });
+
   test("まとめ先で publish を有効にしても、include_repos のリポジトリのファイルを書き換える提案は出さない", () => {
     const { env, workspace, writeConfig, writeProposals } = setup();
     writeConfig("acme/workspace", "include_repos:\n  - acme/app\npublish:\n  account: alice\n");

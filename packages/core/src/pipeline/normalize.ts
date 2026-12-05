@@ -136,7 +136,7 @@ type CandidateResult = { ok: true; observations: Observation[]; costUsd: number 
 
 export function normalizeRepo(
   dir: string,
-  repo: string,
+  repo: string | null,
   llm: Llm,
   budget: Budget,
   onProgress: (done: number, total: number) => void = () => {},
@@ -184,7 +184,7 @@ export function normalizeRepo(
   };
 }
 
-function normalizeCandidate(entry: LineEntry, repo: string, llm: Llm, maxBudgetUsd: number): CandidateResult {
+function normalizeCandidate(entry: LineEntry, repo: string | null, llm: Llm, maxBudgetUsd: number): CandidateResult {
   const parsed = Candidate.safeParse(parseJson(entry.text));
   if (!parsed.success) {
     return { ok: true, observations: [], costUsd: 0 };

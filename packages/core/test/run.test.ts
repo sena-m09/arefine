@@ -181,7 +181,6 @@ const RefinerGroup = z.object({
   due: z.boolean(),
   landed: z.object({ yes: z.number(), no: z.number(), unknown: z.number() }),
   risk_kinds: z.object({ "data-loss": z.number(), leak: z.number(), outbound: z.number() }),
-  scopes: z.object({ project: z.number(), user: z.number(), unknown: z.number() }),
   state: z.unknown().optional(),
 });
 const RefinerObservation = z.object({
@@ -190,7 +189,6 @@ const RefinerObservation = z.object({
   stated_as_rule: z.boolean(),
   risk_kind: z.string().nullable(),
   landed: z.string(),
-  scope: z.string().nullable(),
   cwd: z.string(),
   invocations: z.unknown().optional(),
 });
@@ -315,7 +313,7 @@ describe("arefine run", () => {
     ]);
   });
 
-  test("observation には、指示がどのリポジトリでも通用するか、そのリポジトリでだけ通用するかを残し、観点にも渡す", () => {
+  test("observation には、指示がどのリポジトリでも通用するか、そのリポジトリでだけ通用するかを残し、そのリポジトリでだけ通用する指示をリポジトリの観点に渡す", () => {
     const { addCandidates, observations, refinerInputs, run } = setup();
     addCandidates("any を使わないで", "報告に表を使わないで");
 
@@ -325,23 +323,7 @@ describe("arefine run", () => {
       { summary: "any を使わないで", scope: "project" },
       { summary: "報告に表を使わないで", scope: "user" },
     ]);
-    expect(refinerInputs()[0]?.observations.map(({ summary, scope }) => ({ summary, scope }))).toEqual([
-      { summary: "any を使わないで", scope: "project" },
-      { summary: "報告に表を使わないで", scope: "user" },
-    ]);
-  });
-
-  test("観点には、まとまりの observation がどこまで通用する指示かを件数で渡し、判定していない以前の observation は分からないとして数える", () => {
-    const { addCandidates, addObservations, refinerInputs, run } = setup();
-    addObservations({ id: "obs_old", summary: "報告に表を使わないで" });
-    run();
-    addCandidates("報告に表を使わないで");
-
-    run();
-
-    expect(refinerInputs().at(-1)?.groups.map(({ id, count, scopes }) => ({ id, count, scopes }))).toEqual([
-      { id: "I-001", count: 2, scopes: { project: 0, user: 1, unknown: 1 } },
-    ]);
+    expect(refinerInputs()[0]?.observations.map(({ summary }) => summary)).toEqual(["any を使わないで"]);
   });
 
   test("観点には、前の実行で入った observation も含めて、まとまりの訂正が通ったかと取り返しのつかない操作の種類を件数で渡す", () => {
@@ -509,7 +491,7 @@ describe("arefine run", () => {
     ]);
   });
 
-  test("印を持たない以前の observation も、言い切っておらず取り返しのつく、通ったかもどこまで通用するかも分からない指示として観点に渡す", () => {
+  test("印を持たない以前の observation も、言い切っておらず取り返しのつく、通ったかも分からない指示として、リポジトリの観点に渡す", () => {
     const { repoDir, addCandidates, refinerInputs, readReport, run } = setup();
     addCandidates("ありがとう");
     const observation = {
@@ -536,10 +518,10 @@ describe("arefine run", () => {
     expect(
       refinerInputs()
         .at(-1)
-        ?.observations.map(({ stated_as_rule, risk_kind, landed, scope }) => ({ stated_as_rule, risk_kind, landed, scope })),
+        ?.observations.map(({ stated_as_rule, risk_kind, landed }) => ({ stated_as_rule, risk_kind, landed })),
     ).toEqual([
-      { stated_as_rule: false, risk_kind: null, landed: "unknown", scope: null },
-      { stated_as_rule: true, risk_kind: "outbound", landed: "no", scope: null },
+      { stated_as_rule: false, risk_kind: null, landed: "unknown" },
+      { stated_as_rule: true, risk_kind: "outbound", landed: "no" },
     ]);
     expect(readReport("2026-11-06.md")).toContain("`obs_old_1`");
   });
@@ -662,7 +644,7 @@ describe("arefine run", () => {
     expect(calls).toEqual([]);
   });
 
-  test("リポジトリが分からない会話の候補は LLM に渡さない", () => {
+  test("ユーザー単位の観点を有効にしていなければ、リポジトリが分からない会話の候補は LLM に渡さない", () => {
     const { home, calls, run } = setup();
     const unknownDir = join(home, "_unknown");
     mkdirSync(unknownDir);
@@ -1086,5 +1068,78 @@ describe("実行をまたいだ指示のまとまり", () => {
     run();
 
     expect(groupingInputs()).toHaveLength(1);
+  });
+});
+
+describe("ユーザー単位の設定への提案", () => {
+  test("どのリポジトリでも通用する指示は、リポジトリをまたいでユーザー単位のまとまりで数え、_user/config.yaml の threshold で判定させる", () => {
+    const { home, addCandidatesTo, groupNext, calls, run } = setup({ judge: "judge:\n  threshold: 3\n" });
+    addCandidatesTo("acme/widget", "報告に表を使わないで");
+    addCandidatesTo("acme/gadget", "報告で表を使わないで");
+    mkdirSync(join(home, "_user"));
+    writeFileSync(join(home, "_user", "config.yaml"), "refiners:\n  sample:\n    enabled: true\n    threshold: 2\n");
+    groupNext(({ observations }) => ({
+      new_groups: [{ key: "n1", summary: "報告に表を使わない" }],
+      assignments: observations.map(({ key }) => ({ observation: key, group: "n1" })),
+    }));
+
+    run();
+
+    const refinerCalls = calls.filter((call) => call.prompt.startsWith("提案先:"));
+    expect(refinerCalls.map((call) => call.prompt.split("\n")[0])).toEqual(["提案先: ユーザー単位の設定"]);
+    expect(
+      jsonLines(refinerCalls[0]?.prompt ?? "", '{"id":').map((line) => z.object({ count: z.number(), due: z.boolean(), repos: z.array(z.string()) }).parse(line)),
+    ).toEqual([{ count: 2, due: true, repos: ["acme/gadget", "acme/widget"] }]);
+    expect(readdirSync(join(home, "_user", "reports"))).toContain("2026-11-06.md");
+    expect(existsSync(join(home, "acme__widget", "reports"))).toBe(false);
+  });
+
+  test("ユーザー単位の観点は、_user/config.yaml で有効にしたときだけ動き、全体の config.yaml で有効にしても動かない", () => {
+    const { home, addCandidates, run } = setup();
+    addCandidates("報告に表を使わないで");
+
+    const summary = run();
+
+    expect(summary.repos.map(({ repo }) => repo)).toEqual(["acme/widget"]);
+    expect(existsSync(join(home, "_user", "observations.jsonl"))).toBe(false);
+  });
+
+  test("_user/config.yaml に checkout を書くと、ユーザー単位の観点にはそのフォルダを作業フォルダとして読ませる", () => {
+    const { home, addCandidates, calls, run } = setup();
+    const checkout = join(home, "..", "dotfiles");
+    mkdirSync(checkout);
+    addCandidates("報告に表を使わないで");
+    mkdirSync(join(home, "_user"));
+    writeFileSync(join(home, "_user", "config.yaml"), `refiners:\n  sample:\n    enabled: true\ncheckout: ${checkout}\n`);
+
+    run();
+
+    expect(calls.filter((call) => call.prompt.startsWith("提案先: ユーザー単位の設定")).map((call) => call.cwd)).toEqual([checkout]);
+  });
+
+  test("リポジトリが分からない会話の候補は、ユーザー単位の観点のあとで拾い、どのリポジトリでも通用する指示だけを次の実行からユーザー単位で数える", () => {
+    const { home, addCandidatesTo, observations, run } = setup({ config: "budget_usd: 1\n" });
+    addCandidatesTo("_unknown", "報告に表を使わないで", "any を使わないで");
+    mkdirSync(join(home, "_user"), { recursive: true });
+    writeFileSync(join(home, "_user", "config.yaml"), "refiners:\n  sample:\n    enabled: true\n");
+
+    run();
+    expect(observations("_unknown").map(({ summary }) => summary)).toEqual(["報告に表を使わないで", "any を使わないで"]);
+    expect(observations("_user")).toEqual([]);
+
+    run();
+    expect(observations("_user").map(({ summary }) => summary)).toEqual(["報告に表を使わないで"]);
+  });
+
+  test("リポジトリを指定した実行では、ユーザー単位の観点も、リポジトリが分からない会話の候補も処理しない", () => {
+    const { home, addCandidates, addCandidatesTo, calls, run } = setup();
+    addCandidates("any を使わないで");
+    addCandidatesTo("_unknown", "報告に表を使わないで");
+    mkdirSync(join(home, "_user"), { recursive: true });
+    writeFileSync(join(home, "_user", "config.yaml"), "refiners:\n  sample:\n    enabled: true\n");
+
+    run({ repo: "acme/widget" });
+
+    expect(calls.filter(isNormalize).map((call) => PromptCandidates.parse(JSON.parse(call.prompt))[0]?.text)).toEqual(["any を使わないで"]);
   });
 });

@@ -4,26 +4,38 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 const SHOWN_REPORTS = 3;
+const USER_DIR = "_user";
+const USER_LABEL = "ユーザー単位の設定";
 
 export type Unread = { proposals: number; reports: string[] };
 
 type ReportEntry = { at: number; report: string; proposals: number };
 
 export function sessionStartOutput(input: string, env: NodeJS.ProcessEnv, fallbackCwd: string): string | null {
+  const home = env["AREFINE_HOME"] ?? join(homedir(), ".arefine");
   const repo = resolveRepo(cwdOf(parseJson(input)) ?? fallbackCwd);
-  if (repo === null) {
+  const notices = [
+    ...(repo === null ? [] : [{ pending: findUnread(join(home, repo.replace("/", "__"))), where: `${repo} `, context: `このリポジトリ（${repo}）`, ack: "arefine ack" }]),
+    { pending: findUnread(join(home, USER_DIR)), where: USER_LABEL, context: USER_LABEL, ack: "arefine ack --user" },
+  ].filter(({ pending }) => pending.proposals > 0);
+  if (notices.length === 0) {
     return null;
   }
-  const pending = findUnread(join(env["AREFINE_HOME"] ?? join(homedir(), ".arefine"), repo.replace("/", "__")));
-  if (pending.proposals === 0) {
-    return null;
-  }
-  const reports = listReports(pending.reports);
   return JSON.stringify({
-    systemMessage: `aRefine: ${repo} にまだ読んでいない提案が ${pending.proposals} 件あります。\n${reports}\n読んだら arefine ack を実行してください。`,
+    systemMessage: notices
+      .map(
+        ({ pending, where, ack }) =>
+          `aRefine: ${where}にまだ読んでいない提案が ${pending.proposals} 件あります。\n${listReports(pending.reports)}\n読んだら ${ack} を実行してください。`,
+      )
+      .join("\n\n"),
     hookSpecificOutput: {
       hookEventName: "SessionStart",
-      additionalContext: `aRefine（セッションログから改善提案を出すツール）が、このリポジトリ（${repo}）にまだ読んでいない提案を ${pending.proposals} 件出しています。\n${reports}\n利用者に聞かれたときだけ触れてください。利用者が提案を読み終えたと言ったら、arefine ack を実行してください。`,
+      additionalContext: notices
+        .map(
+          ({ pending, context, ack }) =>
+            `aRefine（セッションログから改善提案を出すツール）が、${context}にまだ読んでいない提案を ${pending.proposals} 件出しています。\n${listReports(pending.reports)}\n利用者に聞かれたときだけ触れてください。利用者が提案を読み終えたと言ったら、${ack} を実行してください。`,
+        )
+        .join("\n\n"),
     },
   });
 }

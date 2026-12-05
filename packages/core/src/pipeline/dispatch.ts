@@ -16,15 +16,15 @@ const READ_ONLY_TOOLS = ["Read", "Grep", "Glob"];
 
 const CONTRACT = `## aRefine から渡すものと返してほしいもの
 
-入力には、対象のリポジトリ名、作業フォルダ、この観点の設定、判定に回す条件、指示のまとまり、今回まとまりに入った observation の一覧が入っています。
-observation は、人間が AI に出した修正指示を 1 件ずつまとめたもので、group は入ったまとまりの id、cwd はその指示が出たときの作業フォルダです。
+入力には、提案先、作業フォルダ、この観点の設定、判定に回す条件、指示のまとまり、今回まとまりに入った observation の一覧が入っています。
+提案先は、リポジトリか、ユーザー単位の設定のどちらかです。ユーザー単位の設定への提案では、observation はいろいろなリポジトリから集めた、どのリポジトリでも通用するとされた指示で、作業フォルダはユーザー単位の設定を管理しているリポジトリです。
+observation は、人間が AI に出した修正指示を 1 件ずつまとめたもので、group は入ったまとまりの id、repo はその指示が出たリポジトリ（分からなければ null）、cwd はその指示が出たときの作業フォルダです。
 stated_as_rule が true の observation は、人間が「今後は」「必ず」のように、これから先も守るルールとして言い切った指示です。
 risk_kind が null でない observation は、AI が反すると取り返しのつかない操作や情報の漏れにつながる指示です。data-loss（データや履歴が消える・書き換わる）、leak（秘密情報や外に出せない情報が手元の外に出る）、outbound（手元の外に反映・送信される）のどれに当たるかを表します。
 landed は、その指示が AI に通ったかです。yes は AI が直して人間が言い直さなかったもの、no は人間が同じ点を言い直したり自分で引き取ったりしたもの、unknown は後のやり取りがなく分からないものです。
-scope は、その指示がどこまで通用するかです。project はそのリポジトリでだけ通用するもの、user はどのリポジトリでも通用する本人の好みや進め方、null は判定していない古いものです。
 指示のまとまりは、中身が同じ指示の observation を、実行をまたいで集めたものです。
 判定に回すまとまりと、前に判定したまとまりだけを渡します。判定に回すかは、この観点の refiner.yaml の judge に書いた条件（件数・observation の印・判定し直す件数）で aRefine が決め、due に入れます。
-id（I-001 など）、指示の中身の 1 文（summary）、これまでの件数（count）、今回入った件数（added）、判定に回すか（due）と、前の実行で入った分も含めた observation の集計を持ちます。集計は、landed ごとの件数（landed）、risk_kind ごとの件数（risk_kinds）、scope ごとの件数（scopes。unknown は scope が null の件数）です。
+id（I-001 など）、指示の中身の 1 文（summary）、これまでの件数（count）、observation が出たリポジトリの一覧（repos。分からないものは null）、今回入った件数（added）、判定に回すか（due）と、前の実行で入った分も含めた observation の集計を持ちます。集計は、landed ごとの件数（landed）、risk_kind ごとの件数（risk_kinds）です。
 前に判定したまとまりには、判定した日時（judged_at）、そのときの件数（count_at_judgment）、取り入れられたかを確かめる対象か（trackable）、取り入れを確かめた日時（resolved_at）、この観点が残した記録（state）も付きます。
 作業フォルダがあるときは、Read・Grep・Glob でそのリポジトリのファイルを読めます。ファイルは書き換えません。
 
@@ -69,14 +69,19 @@ export type DispatchResult = {
   stats: RegistryStats | null;
 };
 
+export type DispatchTarget = {
+  label: string;
+  checkout: string | null;
+  accepts: (observation: Observation) => boolean;
+};
+
 export function dispatchRepo(
   dir: string,
-  repo: string,
+  target: DispatchTarget,
   refiner: Refiner,
   llm: Llm,
   budget: Budget,
   now: Date,
-  checkout: string | null,
   onStart: (observations: number) => void = () => {},
 ): DispatchResult {
   const file = observationsFile(dir);
@@ -114,7 +119,7 @@ export function dispatchRepo(
     })
     .filter((observation) => !alreadyGrouped.has(observation.id) && !leftover.has(observation.id));
   const observations = [...carried, ...fresh]
-    .filter((observation) => refiner.inputs.includes(observation.source))
+    .filter((observation) => refiner.inputs.includes(observation.source) && target.accepts(observation))
     .map((observation, i) => ({ key: `o${i + 1}`, observation }));
 
   if (observations.length === 0) {
@@ -183,11 +188,11 @@ export function dispatchRepo(
 
   const shown = grouped.registry.groups.filter((group) => due.has(group.id) || group.judged_at !== null);
   const shownIds = new Set(shown.map((group) => group.id));
-  const cwd = checkout ?? added.toReversed().find(({ observation }) => existsSync(observation.cwd))?.observation.cwd;
+  const cwd = target.checkout ?? added.toReversed().find(({ observation }) => existsSync(observation.cwd))?.observation.cwd;
   const result = llm({
     system: `${refiner.skill}\n\n${CONTRACT}`,
     prompt: [
-      `リポジトリ: ${repo}`,
+      `提案先: ${target.label}`,
       `作業フォルダ: ${cwd ?? "なし（ファイルは読めません）"}`,
       `観点の設定: ${JSON.stringify(refiner.settings)}`,
       `判定に回す条件: ${JSON.stringify(refiner.judge)}`,
@@ -243,7 +248,6 @@ function isDue(group: Group, added: readonly Observation[], judge: Refiner["judg
 
 function groupForPrompt(group: Group, added: number, due: boolean, known: ReadonlyMap<string, Observation>) {
   const members = group.observation_ids.flatMap((id) => known.get(id) ?? []);
-  const scopes = group.observation_ids.map((id) => known.get(id)?.scope ?? null);
   const countOf = <T>(values: T[], value: T) => values.filter((item) => item === value).length;
   const landed = members.map((observation) => observation.landed);
   const risks = members.map((observation) => observation.risk_kind);
@@ -251,15 +255,11 @@ function groupForPrompt(group: Group, added: number, due: boolean, known: Readon
     id: group.id,
     summary: group.summary,
     count: group.observation_ids.length,
+    repos: [...new Set(members.map((observation) => observation.repo))].toSorted((a, b) => (a ?? "").localeCompare(b ?? "")),
     added,
     due,
     landed: { yes: countOf(landed, "yes"), no: countOf(landed, "no"), unknown: countOf(landed, "unknown") },
     risk_kinds: { "data-loss": countOf(risks, "data-loss"), leak: countOf(risks, "leak"), outbound: countOf(risks, "outbound") },
-    scopes: {
-      project: scopes.filter((scope) => scope === "project").length,
-      user: scopes.filter((scope) => scope === "user").length,
-      unknown: scopes.filter((scope) => scope === null).length,
-    },
   };
   return group.judged_at === null
     ? base
@@ -274,7 +274,7 @@ function groupForPrompt(group: Group, added: number, due: boolean, known: Readon
 }
 
 function observationForPrompt(group: string, observation: Observation) {
-  const { id: _id, repo: _repo, ref: _ref, invocations: _invocations, ...rest } = observation;
+  const { id: _id, ref: _ref, scope: _scope, invocations: _invocations, ...rest } = observation;
   return { group, ...rest };
 }
 

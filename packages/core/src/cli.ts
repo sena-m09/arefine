@@ -13,6 +13,7 @@ import { resolveRepo } from "./pipeline/repo.ts";
 import { run } from "./pipeline/run.ts";
 import type { RunProgress, RunSummary } from "./pipeline/run.ts";
 import { markRead } from "./pipeline/unread.ts";
+import { USER_LABEL, beforeParticle, userDir } from "./pipeline/user.ts";
 import { LABEL, writePlist } from "./schedule/launchd.ts";
 
 const USAGE = `arefine - コーディングエージェントのセッションログから人間の指摘を拾い、改善提案を出す
@@ -29,6 +30,7 @@ const USAGE = `arefine - コーディングエージェントのセッション�
 
 オプション:
   --repo <owner/name>  run で処理するリポジトリ、publish で表示するリポジトリ、ack で読んだことにするリポジトリを1つに絞る。git remote の origin と同じ名前で指定する
+  --user               ack で、リポジトリの提案でなく、ユーザー単位の設定への提案を読んだことにする
   --dry-run            publish で、PR も issue も作らずに、出すものを表示するだけにする
   -h, --help           この使い方を表示する
 `;
@@ -37,6 +39,7 @@ const { values, positionals } = parseArgs({
   options: {
     help: { type: "boolean", short: "h" },
     repo: { type: "string" },
+    user: { type: "boolean" },
     scheduled: { type: "boolean" },
     "dry-run": { type: "boolean" },
   },
@@ -77,6 +80,8 @@ if (values.help || command === undefined) {
   guard(() => printPublish(planPublish(process.env, repo === undefined ? {} : { repo })));
 } else if (command === "schedule") {
   guard(() => printSchedule());
+} else if (command === "ack" && values.user === true) {
+  guard(() => printUserAck());
 } else if (command === "ack") {
   guard(() => printAck(typeof values.repo === "string" ? values.repo : resolveRepo(process.cwd())));
 } else {
@@ -108,7 +113,7 @@ function printPublish(sections: PublishSection[]): void {
     return;
   }
   for (const { repo, items } of sections) {
-    process.stdout.write(`${repo} の提案\n\n`);
+    process.stdout.write(`${beforeParticle(repo)}の提案\n\n`);
     for (const item of items) {
       const groups = item.groups.length === 0 ? "" : `（${item.groups.join("・")}）`;
       const kind = item.kind === "pr" ? "Draft PR" : "issue";
@@ -186,6 +191,15 @@ function printAck(repo: string | null): void {
     proposals === 0
       ? `${repo} にまだ読んでいない提案はありません。\n`
       : `${repo} の提案 ${proposals} 件を読んだことにしました。\n`,
+  );
+}
+
+function printUserAck(): void {
+  const { proposals } = markRead(userDir(home));
+  process.stdout.write(
+    proposals === 0
+      ? `${USER_LABEL}への提案で、まだ読んでいないものはありません。\n`
+      : `${USER_LABEL}への提案 ${proposals} 件を読んだことにしました。\n`,
   );
 }
 

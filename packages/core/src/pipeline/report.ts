@@ -2,6 +2,7 @@ import { appendFileSync, existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { GroupedProposal, RegistryStats, WatchedGroup } from "./registry.ts";
 import { recordReport } from "./unread.ts";
+import { beforeParticle } from "./user.ts";
 
 type ReportSection = {
   refiner: string;
@@ -21,7 +22,7 @@ export function writeReport(dir: string, repo: string, sections: ReportSection[]
   const file = join(reportsDir, `${date}.md`);
   mkdirSync(reportsDir, { recursive: true });
 
-  const header = existsSync(file) ? [] : [`# ${repo} の改善提案（${date}）`, ""];
+  const header = existsSync(file) ? [] : [`# ${beforeParticle(repo)}の改善提案（${date}）`, ""];
   const body = filled.flatMap((section) => [
     `## ${section.refiner}（${time} の実行）`,
     "",
