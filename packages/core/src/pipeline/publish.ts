@@ -6,6 +6,7 @@ import { UNKNOWN_REPO_DIR, arefineHome, repoDir } from "../config/paths.ts";
 import { proposalsFile, readProposals } from "./proposals.ts";
 import type { Delivery, ProposalRecord } from "./proposals.ts";
 import { repoRoot, resolveRepo } from "./repo.ts";
+import { USER_LABEL, userDir } from "./user.ts";
 
 const ISSUE_ONLY_FILES = [
   /^\.claude\/settings(\.local)?\.json$/,
@@ -39,14 +40,17 @@ export function planPublish(env: NodeJS.ProcessEnv, options: { repo?: string } =
   const repos = readdirSync(home, { withFileTypes: true })
     .filter((entry) => entry.isDirectory() && entry.name !== UNKNOWN_REPO_DIR && entry.name.includes("__"))
     .map((entry) => entry.name.replace("__", "/"));
-  return repos
-    .filter((repo) => options.repo === undefined || repo === options.repo)
-    .map((repo) => ({ repo, items: planRepo(home, repo, repos) }))
+  const sections = [
+    ...repos.map((repo) => ({ repo, dir: repoDir(home, repo) })),
+    ...(options.repo === undefined ? [{ repo: USER_LABEL, dir: userDir(home) }] : []),
+  ];
+  return sections
+    .filter(({ repo }) => options.repo === undefined || repo === options.repo)
+    .map(({ repo, dir }) => ({ repo, items: planDir(home, dir, repos) }))
     .filter((section) => section.items.length > 0);
 }
 
-function planRepo(home: string, repo: string, known: string[]): PublishItem[] {
-  const dir = repoDir(home, repo);
+function planDir(home: string, dir: string, known: string[]): PublishItem[] {
   const refinersDir = join(dir, "refiners");
   if (!existsSync(refinersDir)) {
     return [];

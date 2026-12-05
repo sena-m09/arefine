@@ -32,6 +32,7 @@ function setup() {
   const dir = join(home, "acme__widget");
 
   return {
+    home,
     repo,
     plain,
     reportPath: (date: string) => join(dir, "reports", `${date}.md`),
@@ -132,6 +133,42 @@ describe("セッションの開始時に、まだ読んでいない提案を知�
     const cwd = where === "repo" ? repo : where === "plain" ? plain : join(plain, "missing");
 
     expect(sessionStart(cwd)).toBeNull();
+  });
+});
+
+describe("ユーザー単位の設定への提案を知らせる", () => {
+  test("どのフォルダでセッションを始めても知らせ、arefine ack --user のあとは知らせない", () => {
+    const { home, repo, plain, sessionStart, arefine } = setup();
+    writeReport(
+      join(home, "_user"),
+      "ユーザー単位の設定",
+      [{ refiner: "prevent", proposals: [{ title: "提案", change: "直す", files: [], delivery: "pr", risky: false, groups: [] }], watch: [], stats: null }],
+      new Date("2026-11-06T03:00:00.000Z"),
+    );
+
+    expect(sessionStart(plain)?.systemMessage).toContain("ユーザー単位の設定にまだ読んでいない提案が 1 件あります。");
+    expect(sessionStart(repo)?.systemMessage).toContain("arefine ack --user");
+
+    const acked = arefine(plain, "ack", "--user");
+    expect(acked.status).toBe(0);
+    expect(acked.stdout).toContain("ユーザー単位の設定への提案 1 件を読んだことにしました。");
+    expect(sessionStart(plain)).toBeNull();
+  });
+
+  test("リポジトリとユーザー単位の設定の両方に提案があれば、両方の件数を知らせる", () => {
+    const { home, repo, writeReport: writeRepoReport, sessionStart } = setup();
+    writeRepoReport("2026-11-06T03:00:00.000Z", 2);
+    writeReport(
+      join(home, "_user"),
+      "ユーザー単位の設定",
+      [{ refiner: "prevent", proposals: [{ title: "提案", change: "直す", files: [], delivery: "pr", risky: false, groups: [] }], watch: [], stats: null }],
+      new Date("2026-11-06T03:00:00.000Z"),
+    );
+
+    const message = sessionStart(repo)?.systemMessage ?? "";
+
+    expect(message).toContain("acme/widget にまだ読んでいない提案が 2 件あります。");
+    expect(message).toContain("ユーザー単位の設定にまだ読んでいない提案が 1 件あります。");
   });
 });
 

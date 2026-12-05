@@ -1,21 +1,24 @@
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { includedRepos, loadConfig, readRepoConfig, withRepoConfig } from "../config/config.ts";
-import { UNKNOWN_REPO_DIR, arefineHome } from "../config/paths.ts";
+import { UNKNOWN_REPO_DIR, USER_DIR, arefineHome } from "../config/paths.ts";
 import type { Llm } from "../llm/claude.ts";
 import { Budget } from "./budget.ts";
 import { collect } from "./collect.ts";
 import type { CollectSummary } from "./collect.ts";
 import { dispatchRepo, markDispatched } from "./dispatch.ts";
-import type { DispatchResult } from "./dispatch.ts";
+import type { DispatchResult, DispatchTarget } from "./dispatch.ts";
 import { normalizeRepo } from "./normalize.ts";
 import { observationsFile } from "./observation.ts";
 import type { NormalizeResult } from "./normalize.ts";
 import { BUILTIN_REFINERS_DIR, enabledRefiners } from "./refiners.ts";
-import type { MissingRefiner } from "./refiners.ts";
+import type { MissingRefiner, Refiner } from "./refiners.ts";
 import { appendProposals } from "./proposals.ts";
 import { writeRegistry } from "./registry.ts";
 import { writeReport } from "./report.ts";
+import { USER_LABEL, gatherUserObservations, userDir } from "./user.ts";
+
+const UNKNOWN_LABEL = "リポジトリが分からない発話";
 
 type RepoRun = {
   repo: string;
@@ -66,10 +69,18 @@ export function run(env: NodeJS.ProcessEnv, options: RunOptions): RunSummary {
       ...enabledRefiners(withRepoConfig(config, repoConfig), options.builtinRefinersDir ?? BUILTIN_REFINERS_DIR),
     };
   });
+  const userConfig = readRepoConfig(userDir(home));
+  const settingsOnly = Object.fromEntries(Object.entries(config.refiners).map(([name, { enabled: _enabled, ...settings }]) => [name, settings]));
+  const user = {
+    dir: userDir(home),
+    checkout: userConfig.checkout,
+    ...enabledRefiners(withRepoConfig({ ...config, refiners: settingsOnly }, userConfig), options.builtinRefinersDir ?? BUILTIN_REFINERS_DIR),
+  };
+  const enabled = [...targets, user];
   const summary = (repos: RepoRun[], repoNotFound: RunSummary["repoNotFound"] = null): RunSummary => ({
     collected,
-    refiners: [...new Set(targets.flatMap(({ refiners }) => refiners.map((refiner) => refiner.name)))].toSorted(),
-    missing: [...new Map(targets.flatMap(({ missing }) => missing).map((entry) => [entry.name, entry])).values()].toSorted((a, b) =>
+    refiners: [...new Set(enabled.flatMap(({ refiners }) => refiners.map((refiner) => refiner.name)))].toSorted(),
+    missing: [...new Map(enabled.flatMap(({ missing }) => missing).map((entry) => [entry.name, entry])).values()].toSorted((a, b) =>
       a.name.localeCompare(b.name),
     ),
     repos,
@@ -81,48 +92,68 @@ export function run(env: NodeJS.ProcessEnv, options: RunOptions): RunSummary {
     return summary([], { requested: options.repo, known: all.map(({ repo }) => repo).toSorted() });
   }
 
-  const repos: RepoRun[] = [];
-  for (const { dir, repo, checkout, refiners } of targets.filter((target) => target.refiners.length > 0)) {
-    const normalized = normalizeRepo(dir, repo, options.llm, budget, (done, total) =>
-      notify({ phase: "normalize", repo, done, total }),
+  const context = { llm: options.llm, budget, now: options.now, notify };
+  const repos = targets
+    .filter((target) => target.refiners.length > 0)
+    .map(({ dir, repo, checkout, refiners }) =>
+      processDir(context, dir, repo, { label: `リポジトリ ${repo}`, checkout, accepts: (observation) => observation.scope !== "user" }, refiners),
     );
-    const dispatched = refiners.map((refiner) => ({
-      refiner: refiner.name,
-      ...dispatchRepo(dir, repo, refiner, options.llm, budget, options.now, checkout, (observations) =>
-        notify({ phase: "dispatch", repo, refiner: refiner.name, observations }),
-      ),
-    }));
-    const report = writeReport(
-      dir,
-      repo,
-      dispatched.map((result) => ({ refiner: result.refiner, proposals: result.proposals, watch: result.watch, stats: result.stats })),
-      options.now,
-    );
-    for (const result of dispatched) {
-      appendProposals(
-        dir,
-        result.refiner,
-        result.proposals.map((proposal) => ({
-          at: options.now.toISOString(),
-          title: proposal.title,
-          change: proposal.change,
-          groups: proposal.groups.map((group) => group.id),
-          files: proposal.files,
-          delivery: proposal.delivery,
-          risky: proposal.risky,
-          workdir: result.workdir,
-        })),
-      );
-      if (result.registry !== null) {
-        writeRegistry(dir, result.refiner, result.registry);
-      }
-      if (result.advanceTo !== null) {
-        markDispatched(dir, result.refiner, result.advanceTo);
-      }
-    }
-    repos.push({ repo, normalize: normalized, dispatch: dispatched, report });
+  if (requested !== undefined || user.refiners.length === 0) {
+    return summary(repos);
   }
-  return summary(repos);
+  gatherUserObservations(home);
+  const userRun = processDir(context, user.dir, USER_LABEL, { label: USER_LABEL, checkout: user.checkout, accepts: () => true }, user.refiners);
+  const unknownRun = {
+    repo: UNKNOWN_LABEL,
+    normalize: normalizeRepo(join(home, UNKNOWN_REPO_DIR), null, options.llm, budget, (done, total) =>
+      notify({ phase: "normalize", repo: UNKNOWN_LABEL, done, total }),
+    ),
+    dispatch: [],
+    report: null,
+  };
+  return summary([...repos, userRun, unknownRun]);
+}
+
+type Context = { llm: Llm; budget: Budget; now: Date; notify: (progress: RunProgress) => void };
+
+function processDir(context: Context, dir: string, repo: string, target: DispatchTarget, refiners: Refiner[]): RepoRun {
+  const { llm, budget, now, notify } = context;
+  const normalized = normalizeRepo(dir, repo, llm, budget, (done, total) => notify({ phase: "normalize", repo, done, total }));
+  const dispatched = refiners.map((refiner) => ({
+    refiner: refiner.name,
+    ...dispatchRepo(dir, target, refiner, llm, budget, now, (observations) =>
+      notify({ phase: "dispatch", repo, refiner: refiner.name, observations }),
+    ),
+  }));
+  const report = writeReport(
+    dir,
+    repo,
+    dispatched.map((result) => ({ refiner: result.refiner, proposals: result.proposals, watch: result.watch, stats: result.stats })),
+    now,
+  );
+  for (const result of dispatched) {
+    appendProposals(
+      dir,
+      result.refiner,
+      result.proposals.map((proposal) => ({
+        at: now.toISOString(),
+        title: proposal.title,
+        change: proposal.change,
+        groups: proposal.groups.map((group) => group.id),
+        files: proposal.files,
+        delivery: proposal.delivery,
+        risky: proposal.risky,
+        workdir: result.workdir,
+      })),
+    );
+    if (result.registry !== null) {
+      writeRegistry(dir, result.refiner, result.registry);
+    }
+    if (result.advanceTo !== null) {
+      markDispatched(dir, result.refiner, result.advanceTo);
+    }
+  }
+  return { repo, normalize: normalized, dispatch: dispatched, report };
 }
 
 function listRepoDirs(home: string): { dir: string; repo: string }[] {
@@ -130,7 +161,7 @@ function listRepoDirs(home: string): { dir: string; repo: string }[] {
     return [];
   }
   return readdirSync(home, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory() && entry.name !== UNKNOWN_REPO_DIR)
+    .filter((entry) => entry.isDirectory() && entry.name !== UNKNOWN_REPO_DIR && entry.name !== USER_DIR)
     .flatMap((entry) => {
       const dir = join(home, entry.name);
       const times = [join(dir, "candidates.jsonl"), observationsFile(dir)]
