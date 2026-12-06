@@ -14,15 +14,17 @@ const ProposalRecord = z.object({
   files: z.array(z.string()),
   delivery: Delivery,
   risky: z.boolean(),
+  loosens_approval: z.boolean().default(false),
   workdir: z.string().nullable(),
 });
 export type ProposalRecord = z.infer<typeof ProposalRecord>;
+export type ProposalInput = z.input<typeof ProposalRecord>;
 
 export function proposalsFile(dir: string, refinerName: string): string {
   return join(dir, "refiners", refinerName, "proposals.jsonl");
 }
 
-export function appendProposals(dir: string, refinerName: string, records: ProposalRecord[]): void {
+export function appendProposals(dir: string, refinerName: string, records: ProposalInput[]): void {
   if (records.length === 0) {
     return;
   }

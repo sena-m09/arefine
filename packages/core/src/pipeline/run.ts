@@ -2,6 +2,7 @@ import { existsSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { includedRepos, loadConfig, readRepoConfig, withRepoConfig } from "../config/config.ts";
 import { UNKNOWN_REPO_DIR, USER_DIR, arefineHome } from "../config/paths.ts";
+import type { GitHub } from "../github/gh.ts";
 import type { Llm } from "../llm/claude.ts";
 import { Budget } from "./budget.ts";
 import { collect } from "./collect.ts";
@@ -14,6 +15,8 @@ import type { NormalizeResult } from "./normalize.ts";
 import { BUILTIN_REFINERS_DIR, enabledRefiners } from "./refiners.ts";
 import type { MissingRefiner, Refiner } from "./refiners.ts";
 import { appendProposals } from "./proposals.ts";
+import { publish, syncPublished } from "./publish.ts";
+import type { PublishSummary } from "./publish.ts";
 import { writeRegistry } from "./registry.ts";
 import { writeReport } from "./report.ts";
 import { USER_LABEL, gatherUserObservations, userDir } from "./user.ts";
@@ -35,6 +38,7 @@ export type RunSummary = {
   spentUsd: number;
   budgetUsd: number;
   repoNotFound: { requested: string; known: string[] } | null;
+  published: PublishSummary;
 };
 
 export type RunProgress =
@@ -44,6 +48,7 @@ export type RunProgress =
 
 export type RunOptions = {
   llm: Llm;
+  github: GitHub;
   now: Date;
   onProgress?: (progress: RunProgress) => void;
   repo?: string;
@@ -77,7 +82,11 @@ export function run(env: NodeJS.ProcessEnv, options: RunOptions): RunSummary {
     ...enabledRefiners(withRepoConfig({ ...config, refiners: settingsOnly }, userConfig), options.builtinRefinersDir ?? BUILTIN_REFINERS_DIR),
   };
   const enabled = [...targets, user];
-  const summary = (repos: RepoRun[], repoNotFound: RunSummary["repoNotFound"] = null): RunSummary => ({
+  const summary = (
+    repos: RepoRun[],
+    published: PublishSummary = { outcomes: [], errors: [] },
+    repoNotFound: RunSummary["repoNotFound"] = null,
+  ): RunSummary => ({
     collected,
     refiners: [...new Set(enabled.flatMap(({ refiners }) => refiners.map((refiner) => refiner.name)))].toSorted(),
     missing: [...new Map(enabled.flatMap(({ missing }) => missing).map((entry) => [entry.name, entry])).values()].toSorted((a, b) =>
@@ -87,19 +96,26 @@ export function run(env: NodeJS.ProcessEnv, options: RunOptions): RunSummary {
     spentUsd: budget.spentUsd,
     budgetUsd: budget.limitUsd,
     repoNotFound,
+    published,
   });
   if (options.repo !== undefined && targets.length === 0) {
-    return summary([], { requested: options.repo, known: all.map(({ repo }) => repo).toSorted() });
+    return summary([], undefined, { requested: options.repo, known: all.map(({ repo }) => repo).toSorted() });
   }
 
+  const active = enabled.some(({ refiners }) => refiners.length > 0);
+  const errors = active ? syncPublished(env, options.github) : [];
   const context = { llm: options.llm, budget, now: options.now, notify };
+  const published = () => ({
+    outcomes: active ? publish(env, options.github, options.now, requested === undefined ? {} : { repo: requested }) : [],
+    errors,
+  });
   const repos = targets
     .filter((target) => target.refiners.length > 0)
     .map(({ dir, repo, checkout, refiners }) =>
       processDir(context, dir, repo, { label: `リポジトリ ${repo}`, checkout, accepts: (observation) => observation.scope !== "user" }, refiners),
     );
   if (requested !== undefined || user.refiners.length === 0) {
-    return summary(repos);
+    return summary(repos, published());
   }
   gatherUserObservations(home);
   const userRun = processDir(context, user.dir, USER_LABEL, { label: USER_LABEL, checkout: user.checkout, accepts: () => true }, user.refiners);
@@ -111,7 +127,7 @@ export function run(env: NodeJS.ProcessEnv, options: RunOptions): RunSummary {
     dispatch: [],
     report: null,
   };
-  return summary([...repos, userRun, unknownRun]);
+  return summary([...repos, userRun, unknownRun], published());
 }
 
 type Context = { llm: Llm; budget: Budget; now: Date; notify: (progress: RunProgress) => void };
@@ -143,6 +159,7 @@ function processDir(context: Context, dir: string, repo: string, target: Dispatc
         files: proposal.files,
         delivery: proposal.delivery,
         risky: proposal.risky,
+        loosens_approval: proposal.loosensApproval,
         workdir: result.workdir,
       })),
     );

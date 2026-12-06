@@ -34,6 +34,7 @@ export type GroupedProposal = {
   files: string[];
   delivery: Delivery;
   risky: boolean;
+  loosensApproval: boolean;
   groups: { id: string; observation_ids: string[]; sessions: number }[];
 };
 
@@ -156,6 +157,7 @@ export function applyJudgments(
       files: proposal.files,
       delivery: proposal.delivery,
       risky: observed.some((observation) => observation.risk_kind !== null),
+      loosensApproval: proposal.loosens_approval,
       groups: members.map((group) => ({
         id: group.id,
         observation_ids: group.observation_ids,
