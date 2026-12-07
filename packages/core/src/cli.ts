@@ -2,12 +2,13 @@
 import { parseArgs } from "node:util";
 import { configFile, loadConfig } from "./config/config.ts";
 import { arefineHome, repoDir } from "./config/paths.ts";
+import { ghGitHub } from "./github/gh.ts";
 import { claudeLlm } from "./llm/claude.ts";
 import { collect } from "./pipeline/collect.ts";
 import type { CollectSummary } from "./pipeline/collect.ts";
 import { withLock } from "./pipeline/lock.ts";
-import { planPublish } from "./pipeline/publish.ts";
-import type { PublishSection } from "./pipeline/publish.ts";
+import { planPublish, publish, syncPublished } from "./pipeline/publish.ts";
+import type { PublishSection, PublishSummary } from "./pipeline/publish.ts";
 import type { Locked } from "./pipeline/lock.ts";
 import { resolveRepo } from "./pipeline/repo.ts";
 import { run } from "./pipeline/run.ts";
@@ -23,15 +24,15 @@ const USAGE = `arefine - コーディングエージェントのセッション�
 
 コマンド:
   collect        セッションログの新しい分から人間の発話を取り出し、候補として保存する
-  run            collect のあと、候補から修正指示を拾い、有効な観点の提案をレポートにまとめる
-  publish        観点の提案のうち、PR や issue として出すものを表示する。いまは --dry-run だけに対応している
+  run            collect のあと、候補から修正指示を拾い、有効な観点の提案をレポートにまとめ、publish を有効にしたリポジトリに issue として出す
+  publish        観点の提案のうち、まだ出していないものを、publish を有効にしたリポジトリに issue として出す。Draft PR にする提案は、まだ出さない
   schedule       run を launchd から定期実行するための plist を書き出し、登録と解除の手順を表示する
   ack            いまいるリポジトリの提案を、すべて読んだことにする。セッションの開始時に知らせなくなる
 
 オプション:
-  --repo <owner/name>  run で処理するリポジトリ、publish で表示するリポジトリ、ack で読んだことにするリポジトリを1つに絞る。git remote の origin と同じ名前で指定する
+  --repo <owner/name>  run で処理するリポジトリ、publish で出すリポジトリ、ack で読んだことにするリポジトリを1つに絞る。git remote の origin と同じ名前で指定する
   --user               ack で、リポジトリの提案でなく、ユーザー単位の設定への提案を読んだことにする
-  --dry-run            publish で、PR も issue も作らずに、出すものを表示するだけにする
+  --dry-run            publish で、PR も issue も作らずに、出すものと出さない理由を表示するだけにする
   -h, --help           この使い方を表示する
 `;
 
@@ -64,6 +65,7 @@ if (values.help || command === undefined) {
       printRun(
         run(process.env, {
           llm: claudeLlm,
+          github: ghGitHub,
           now: new Date(),
           onProgress: printProgress,
           ...(repo === undefined ? {} : { repo }),
@@ -72,12 +74,21 @@ if (values.help || command === undefined) {
       ),
     ),
   );
-} else if (command === "publish" && values["dry-run"] !== true) {
-  process.stderr.write("PR と issue を作る処理はまだありません。arefine publish --dry-run で、出すものを確かめられます。\n");
-  process.exitCode = 1;
-} else if (command === "publish") {
+} else if (command === "publish" && values["dry-run"] === true) {
   const repo = typeof values.repo === "string" ? values.repo : undefined;
   guard(() => printPublish(planPublish(process.env, repo === undefined ? {} : { repo })));
+} else if (command === "publish") {
+  const repo = typeof values.repo === "string" ? values.repo : undefined;
+  guard(() =>
+    exclusive(() => {
+      const errors = syncPublished(process.env, ghGitHub);
+      const outcomes = publish(process.env, ghGitHub, new Date(), repo === undefined ? {} : { repo });
+      if (outcomes.length === 0 && errors.length === 0) {
+        process.stdout.write("まだ出していない提案はありません。\n");
+      }
+      printPublished({ outcomes, errors });
+    }),
+  );
 } else if (command === "schedule") {
   guard(() => printSchedule());
 } else if (command === "ack" && values.user === true) {
@@ -124,9 +135,8 @@ function printPublish(sections: PublishSection[]): void {
               `  ${kind} を ${item.target ?? ""} に、アカウント ${item.account ?? ""} で出します。`,
               `  書き換えるファイル: ${item.files.join("、")}`,
               ...item.notes.map((note) => `  ${note}`),
-              ...item.warnings.map((warning) => `  注意: ${warning}`),
               "  本文:",
-              ...item.change.trim().split("\n").map((line) => `    ${line}`),
+              ...item.body.split("\n").map((line) => `    ${line}`),
             ]
           : [`  出しません: ${item.skip}`]),
         "",
@@ -135,6 +145,27 @@ function printPublish(sections: PublishSection[]): void {
     }
   }
   process.stdout.write("試し実行なので、PR も issue も作っていません。\n");
+}
+
+function printPublished({ outcomes, errors }: PublishSummary): void {
+  for (const outcome of outcomes) {
+    if (outcome.result === "created") {
+      process.stdout.write(`${outcome.target} に issue を出しました: ${outcome.url}（${outcome.item.title}）\n`);
+    } else if (outcome.result === "skipped") {
+      process.stdout.write(`「${outcome.item.title}」は出しません。${outcome.reason}\n`);
+    } else if (outcome.result === "failed") {
+      process.stderr.write(`「${outcome.item.title}」を出せませんでした: ${outcome.error}\n次の実行でやり直します。\n`);
+      process.exitCode = 1;
+    }
+  }
+  const waiting = outcomes.filter((outcome) => outcome.result === "waiting").length;
+  if (waiting > 0) {
+    process.stdout.write(`まだ出していない提案が ${waiting} 件あります。理由は arefine publish --dry-run で確かめられます。\n`);
+  }
+  for (const error of errors) {
+    process.stderr.write(`${error}\n次の実行でやり直します。\n`);
+    process.exitCode = 1;
+  }
 }
 
 function printSchedule(): void {
@@ -252,6 +283,7 @@ function printRun(summary: RunSummary, scheduled: boolean): void {
     }
   }
 
+  printPublished(summary.published);
   process.stdout.write(`LLM の費用: $${summary.spentUsd.toFixed(3)}（上限 $${summary.budgetUsd}）\n`);
   const pending = summary.repos.reduce(
     (sum, repo) => sum + repo.normalize.pending + repo.dispatch.reduce((total, result) => total + result.pending, 0),

@@ -43,7 +43,7 @@ function setup() {
         [
           {
             refiner: "prevent",
-            proposals: Array.from({ length: proposals }, (_, i) => ({ title: `提案 ${i + 1}`, change: "直す", files: [], delivery: "pr" as const, risky: false, groups: [] })),
+            proposals: Array.from({ length: proposals }, (_, i) => ({ title: `提案 ${i + 1}`, change: "直す", files: [], delivery: "pr" as const, risky: false, loosensApproval: false, groups: [] })),
             watch: Array.from({ length: watched }, (_, i) => ({ id: `I-00${i + 1}`, summary: "fetch を直接呼ばないで", count: 1, sessions: 1 })),
             stats: null,
           },
@@ -142,7 +142,7 @@ describe("ユーザー単位の設定への提案を知らせる", () => {
     writeReport(
       join(home, "_user"),
       "ユーザー単位の設定",
-      [{ refiner: "prevent", proposals: [{ title: "提案", change: "直す", files: [], delivery: "pr", risky: false, groups: [] }], watch: [], stats: null }],
+      [{ refiner: "prevent", proposals: [{ title: "提案", change: "直す", files: [], delivery: "pr", risky: false, loosensApproval: false, groups: [] }], watch: [], stats: null }],
       new Date("2026-11-06T03:00:00.000Z"),
     );
 
@@ -161,7 +161,7 @@ describe("ユーザー単位の設定への提案を知らせる", () => {
     writeReport(
       join(home, "_user"),
       "ユーザー単位の設定",
-      [{ refiner: "prevent", proposals: [{ title: "提案", change: "直す", files: [], delivery: "pr", risky: false, groups: [] }], watch: [], stats: null }],
+      [{ refiner: "prevent", proposals: [{ title: "提案", change: "直す", files: [], delivery: "pr", risky: false, loosensApproval: false, groups: [] }], watch: [], stats: null }],
       new Date("2026-11-06T03:00:00.000Z"),
     );
 

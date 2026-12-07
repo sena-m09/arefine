@@ -1,8 +1,10 @@
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { z } from "zod";
+import type { GitHub, ItemState } from "../src/github/gh.ts";
 import type { Llm, LlmRequest, LlmResult } from "../src/llm/claude.ts";
 import { BUILTIN_REFINERS_DIR } from "../src/pipeline/refiners.ts";
 import { run } from "../src/pipeline/run.ts";
@@ -51,6 +53,16 @@ function setup(options: { config?: string; costUsd?: number; judge?: string } = 
   const groupings: Group[] = [];
   const refines: Refine[] = [];
   const costUsd = options.costUsd ?? 0.01;
+  const issues: { target: string; title: string; body: string }[] = [];
+  const states = new Map<number, ItemState>();
+  const github: GitHub = {
+    openCount: () => ({ ok: true, value: 0 }),
+    createIssue: (target, _account, issue) => {
+      issues.push({ target, ...issue });
+      return { ok: true, value: { number: issues.length, url: `https://github.com/${target}/issues/${issues.length}` } };
+    },
+    state: (_target, _account, { number }) => ({ ok: true, value: states.get(number) ?? "open" }),
+  };
   const llm: Llm = (request): LlmResult => {
     calls.push(request);
     if (outcomes.shift() === "fail") {
@@ -152,8 +164,10 @@ function setup(options: { config?: string; costUsd?: number; judge?: string } = 
     reports: () =>
       existsSync(join(repoDir, "reports")) ? readdirSync(join(repoDir, "reports")).filter((name) => name.endsWith(".md")) : [],
     readReport: (name: string) => readFileSync(join(repoDir, "reports", name), "utf8"),
+    issues,
+    closeIssue: (number: number, state: ItemState) => states.set(number, state),
     run: (options: Partial<RunOptions> = {}) =>
-      run(runEnv, { llm, now: NOW, builtinRefinersDir: refinersDir, ...options }),
+      run(runEnv, { llm, github, now: NOW, builtinRefinersDir: refinersDir, ...options }),
   };
 }
 
@@ -196,7 +210,7 @@ type RefinerInput = { groups: z.infer<typeof RefinerGroup>[]; observations: z.in
 type RefinerReply = {
   judgments: { group: string; trackable: boolean; state: Record<string, unknown> }[];
   resolved: string[];
-  proposals: { title: string; groups: string[]; change: string; files: string[]; delivery: "pr" | "issue" }[];
+  proposals: { title: string; groups: string[]; change: string; files: string[]; delivery: "pr" | "issue"; loosens_approval: boolean }[];
 };
 type Refine = (input: RefinerInput) => RefinerReply;
 
@@ -258,6 +272,7 @@ function proposeForAdded({ groups }: RefinerInput): RefinerReply {
         change: "no-restricted-globals で止める",
         files: ["/home/user/example/.oxlintrc.json"],
         delivery: "pr",
+        loosens_approval: false,
       },
     ],
   };
@@ -763,7 +778,7 @@ describe("arefine run", () => {
     expect(summary.repos.map(({ repo }) => repo)).toEqual(["acme/workspace"]);
   });
 
-  test("観点の提案は、書き換えるファイル・出し方・観点が読んだ作業フォルダと一緒に記録し、次の publish で読めるようにする", () => {
+  test("観点の提案は、書き換えるファイル・出し方・承認を省く方向の変更か・観点が読んだ作業フォルダと一緒に記録し、次の publish で読めるようにする", () => {
     const { home, repoDir, addCandidates, run } = setup();
     const checkout = join(home, "..", "acme-workspace");
     mkdirSync(checkout);
@@ -786,6 +801,7 @@ describe("arefine run", () => {
         files: ["/home/user/example/.oxlintrc.json"],
         delivery: "pr",
         risky: true,
+        loosens_approval: false,
         workdir: checkout,
       },
     ]);
@@ -1141,5 +1157,54 @@ describe("ユーザー単位の設定への提案", () => {
     run({ repo: "acme/widget" });
 
     expect(calls.filter(isNormalize).map((call) => PromptCandidates.parse(JSON.parse(call.prompt))[0]?.text)).toEqual(["any を使わないで"]);
+  });
+});
+
+describe("提案を issue として出す", () => {
+  test("publish を有効にしたリポジトリでは、レポートを書いたあとに、issue にする提案をそのリポジトリに issue として出す", () => {
+    const { home, repoDir, addCandidates, refineNext, issues, reports, run } = setup();
+    const checkout = join(home, "..", "widget");
+    execFileSync("git", ["init", "-q", checkout]);
+    execFileSync("git", ["-C", checkout, "remote", "add", "origin", "git@github.com:acme/widget.git"]);
+    writeFileSync(join(repoDir, "config.yaml"), `checkout: ${checkout}\npublish:\n  account: alice\n`);
+    addCandidates("fetch を直接呼ばないで");
+    refineNext((input) => ({
+      ...proposeForAdded(input),
+      proposals: [
+        { title: "fetch を直接呼ばない決まりを書く", groups: ["I-001"], change: "AGENTS.md に書き足す", files: [join(checkout, "AGENTS.md")], delivery: "issue", loosens_approval: false },
+      ],
+    }));
+
+    run();
+
+    expect(reports()).toEqual(["2026-11-06.md"]);
+    expect(issues.map(({ target, title }) => ({ target, title }))).toEqual([{ target: "acme/widget", title: "fetch を直接呼ばない決まりを書く" }]);
+  });
+
+  test.each([
+    ["取り入れずに閉じた issue のまとまりは、指示が増えても判定し直さない", "rejected", 1],
+    ["開いたままの issue のまとまりは、指示が増えれば判定し直す", "open", 2],
+  ] as const)("%s", (_, state, judged) => {
+    const { home, repoDir, addObservations, refineNext, refinerInputs, closeIssue, issues, run } = setup({ judge: "judge:\n  rejudge_after: 1\n" });
+    const checkout = join(home, "..", "widget");
+    execFileSync("git", ["init", "-q", checkout]);
+    execFileSync("git", ["-C", checkout, "remote", "add", "origin", "git@github.com:acme/widget.git"]);
+    writeFileSync(join(repoDir, "config.yaml"), `checkout: ${checkout}\npublish:\n  account: alice\n`);
+    addObservations({ id: "obs_a", summary: "fetch を直接呼ばない" });
+    refineNext((input) => ({
+      ...proposeForAdded(input),
+      judgments: [{ group: "I-001", trackable: false, state: {} }],
+      proposals: [
+        { title: "fetch を直接呼ばない決まりを書く", groups: ["I-001"], change: "AGENTS.md に書き足す", files: [join(checkout, "AGENTS.md")], delivery: "issue", loosens_approval: false },
+      ],
+    }));
+    run();
+    expect(issues).toHaveLength(1);
+    closeIssue(1, state);
+    addObservations({ id: "obs_b", summary: "fetch を直接呼ばない" });
+
+    run();
+
+    expect(refinerInputs()).toHaveLength(judged);
   });
 });
