@@ -15,6 +15,6 @@ function parseYaml(text: string): unknown {
   try {
     return parse(text) ?? {};
   } catch {
-    return undefined;
+    return null;
   }
 }

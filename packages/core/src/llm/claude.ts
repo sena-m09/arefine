@@ -68,8 +68,9 @@ export const claudeLlm: Llm = (request) => {
     return { ok: false, error: `claude の出力を読めません: ${child.stderr.trim() || child.stdout.slice(0, 200)}`, costUsd: 0 };
   }
   const { is_error, subtype, total_cost_usd, structured_output, errors } = envelope.data;
-  if (is_error || structured_output === undefined) {
+  const output = structured_output ?? null;
+  if (is_error || output === null) {
     return { ok: false, error: `claude が失敗しました（${subtype}）: ${(errors ?? []).join(" ")}`, costUsd: total_cost_usd };
   }
-  return { ok: true, output: structured_output, costUsd: total_cost_usd };
+  return { ok: true, output, costUsd: total_cost_usd };
 };

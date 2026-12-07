@@ -43,7 +43,27 @@ const forOfOnly = defineRule({
   },
 });
 
+const noElseIf = defineRule({
+  meta: {
+    type: "suggestion",
+    docs: { description: "else if を禁止し、早期 return か switch に寄せる" },
+    messages: {
+      noElseIf:
+        "else if は使わず、条件ごとに return して抜けるか、1 つの値で分けるなら switch を使ってください。トップレベルなら関数に切り出してから return します。",
+    },
+  },
+  create(context) {
+    return {
+      IfStatement(node) {
+        if (node.alternate?.type === "IfStatement") {
+          context.report({ node: node.alternate, messageId: "noElseIf" });
+        }
+      },
+    };
+  },
+});
+
 export default definePlugin({
   meta: { name: "local" },
-  rules: { "no-let": noLet, "for-of-only": forOfOnly },
+  rules: { "no-let": noLet, "for-of-only": forOfOnly, "no-else-if": noElseIf },
 });

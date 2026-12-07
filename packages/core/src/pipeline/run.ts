@@ -51,7 +51,7 @@ export type RunOptions = {
   github: GitHub;
   now: Date;
   onProgress?: (progress: RunProgress) => void;
-  repo?: string;
+  repo?: string | null;
   builtinRefinersDir?: string;
 };
 
@@ -64,8 +64,9 @@ export function run(env: NodeJS.ProcessEnv, options: RunOptions): RunSummary {
   const budget = new Budget(config.budget_usd);
   const hubOf = includedRepos(home);
   const all = listRepoDirs(home).filter(({ repo }) => !hubOf.has(repo));
-  const requested = options.repo === undefined ? undefined : (hubOf.get(options.repo) ?? options.repo);
-  const matched = requested === undefined ? all : all.filter(({ repo }) => repo === requested);
+  const asked = options.repo ?? null;
+  const requested = asked === null ? null : (hubOf.get(asked) ?? asked);
+  const matched = requested === null ? all : all.filter(({ repo }) => repo === requested);
   const targets = matched.map((target) => {
     const repoConfig = readRepoConfig(target.dir);
     return {
@@ -98,15 +99,15 @@ export function run(env: NodeJS.ProcessEnv, options: RunOptions): RunSummary {
     repoNotFound,
     published,
   });
-  if (options.repo !== undefined && targets.length === 0) {
-    return summary([], undefined, { requested: options.repo, known: all.map(({ repo }) => repo).toSorted() });
+  if (asked !== null && targets.length === 0) {
+    return summary([], { outcomes: [], errors: [] }, { requested: asked, known: all.map(({ repo }) => repo).toSorted() });
   }
 
   const active = enabled.some(({ refiners }) => refiners.length > 0);
   const errors = active ? syncPublished(env, options.github) : [];
   const context = { llm: options.llm, budget, now: options.now, notify };
   const published = () => ({
-    outcomes: active ? publish(env, options.github, options.now, requested === undefined ? {} : { repo: requested }) : [],
+    outcomes: active ? publish(env, options.github, options.now, { repo: requested }) : [],
     errors,
   });
   const repos = targets
@@ -114,7 +115,7 @@ export function run(env: NodeJS.ProcessEnv, options: RunOptions): RunSummary {
     .map(({ dir, repo, checkout, refiners }) =>
       processDir(context, dir, repo, { label: `リポジトリ ${repo}`, checkout, accepts: (observation) => observation.scope !== "user" }, refiners),
     );
-  if (requested !== undefined || user.refiners.length === 0) {
+  if (requested !== null || user.refiners.length === 0) {
     return summary(repos, published());
   }
   gatherUserObservations(home);

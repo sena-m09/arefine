@@ -14,8 +14,8 @@ export type ScheduleTime = { hour: number; minute: number };
 const timeError = (value: unknown) => `"08:30" のように 0:00〜23:59 の時刻で書いてください（いまの値: ${String(value)}）`;
 
 const ScheduleTime = z.string({ error: (issue) => timeError(issue.input) }).transform((text, ctx): ScheduleTime => {
-  const [, hour, minute] = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(text) ?? [];
-  if (hour === undefined || minute === undefined) {
+  const [, hour = null, minute = null] = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(text) ?? [];
+  if (hour === null || minute === null) {
     ctx.addIssue({ code: "custom", message: timeError(text) });
     return z.NEVER;
   }
@@ -52,7 +52,7 @@ const RepoConfig = z.strictObject(
     error: (issue) =>
       issue.code === "unrecognized_keys"
         ? `リポジトリごとの config.yaml には refiners・custom_refiners・include_repos・checkout・publish だけを書けます。${issue.keys.join("・")} はユーザー単位の config.yaml に書いてください`
-        : undefined,
+        : null,
   },
 );
 type RepoConfig = z.infer<typeof RepoConfig>;
@@ -84,8 +84,8 @@ export function includedRepos(home: string): Map<string, string> {
       throw new Error(`${repo} が、複数の config.yaml の include_repos に書かれています。まとめ先は 1 つにしてください。\n${claims.map(({ file }) => `  ${file}`).join("\n")}`);
     }
   }
-  const chained = pairs.find(({ repo }) => hubs.some(({ hub, include }) => hub === repo && include.length > 0));
-  if (chained !== undefined) {
+  const chained = pairs.find(({ repo }) => hubs.some(({ hub, include }) => hub === repo && include.length > 0)) ?? null;
+  if (chained !== null) {
     throw new Error(`${chained.repo} は、ほかのリポジトリをまとめているので、${chained.file} の include_repos には書けません。`);
   }
   return new Map(pairs.map(({ repo, hub }) => [repo, hub]));

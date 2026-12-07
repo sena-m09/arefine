@@ -128,7 +128,7 @@ function readLogDelta(log: string, offset: number, now: Date): LogDelta {
   const lastAt = Date.parse(session.lastAt ?? "");
   const quiet = Number.isNaN(lastAt) || now.getTime() - lastAt >= QUIET_MS;
   const fresh = session.turns.filter((turn) => turn.start >= offset);
-  const nextOffset = (quiet ? undefined : fresh.find((turn) => !turn.answered))?.start ?? session.end;
+  const nextOffset = (quiet ? null : fresh.find((turn) => !turn.answered))?.start ?? session.end;
   return {
     log,
     nextOffset,

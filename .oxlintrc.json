@@ -28,6 +28,8 @@
     "typescript/no-unsafe-return": "error",
     "local/no-let": "error",
     "local/for-of-only": "error",
+    "local/no-else-if": "error",
+    "no-undefined": "error",
     "unicorn/no-array-for-each": "error",
     "oxc/no-accumulating-spread": "error"
   }

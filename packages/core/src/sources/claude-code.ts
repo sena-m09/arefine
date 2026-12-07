@@ -164,7 +164,7 @@ export function readSessionLog(file: string): SessionLog {
   const { entries, nextOffset } = readNewLineEntries(file, 0);
   const records = entries.map((entry, i) => {
     const value = parseJson(entry.text);
-    return { start: entries[i - 1]?.end ?? 0, line: parseRecord(value), at: Timestamped.safeParse(value).data?.timestamp };
+    return { start: entries[i - 1]?.end ?? 0, line: parseRecord(value), at: Timestamped.safeParse(value).data?.timestamp ?? null };
   });
   const events: Event[] = records.filter((record) => record.line.kind !== "skip");
   const boundaries = events.flatMap((event, i) => (isBoundary(event.line) ? [i] : []));
@@ -177,13 +177,13 @@ export function readSessionLog(file: string): SessionLog {
     }
     const from = boundaries.findLast((b) => b < i) ?? 0;
     const next = nextBoundary(i);
-    const nextLine = events[next]?.line;
+    const nextLine = events[next]?.line ?? null;
     const invokedBefore = (lo: number) =>
       invocations.filter(({ index }) => index >= lo && index < i).map(({ invocation }) => invocation);
     return [
       {
         start: event.start,
-        answered: nextLine !== undefined,
+        answered: nextLine !== null,
         utterance: {
           ...event.line.utterance,
           context: {
@@ -192,7 +192,7 @@ export function readSessionLog(file: string): SessionLog {
               .slice(-COMMAND_COUNT)
               .map((command) => command.slice(0, COMMAND_LENGTH)),
             after: assistantText(events.slice(i + 1, next)).slice(0, AFTER_LENGTH),
-            next: nextLine === undefined ? null : boundaryText(nextLine).slice(0, NEXT_LENGTH),
+            next: nextLine === null ? null : boundaryText(nextLine).slice(0, NEXT_LENGTH),
           },
           invocations: {
             active: newestFirst(invokedBefore(from)),
@@ -208,7 +208,7 @@ export function readSessionLog(file: string): SessionLog {
     turns,
     unreadableStarts: records.filter((record) => record.line.kind === "unreadable").map((record) => record.start),
     end: nextOffset,
-    lastAt: records.findLast((record) => record.at !== undefined)?.at ?? null,
+    lastAt: records.findLast((record) => record.at !== null)?.at ?? null,
   };
 }
 
@@ -246,8 +246,8 @@ function parsePrompt(value: unknown): ParsedLine | null {
 }
 
 function parseSlash(text: string): ParsedLine {
-  const name = /<command-name>\/?([^<]+)<\/command-name>/.exec(text)?.[1]?.trim();
-  if (name === undefined) {
+  const name = /<command-name>\/?([^<]+)<\/command-name>/.exec(text)?.[1]?.trim() ?? null;
+  if (name === null) {
     return { kind: "skip" };
   }
   return { kind: "slash", name, args: /<command-args>([\s\S]*?)<\/command-args>/.exec(text)?.[1]?.trim() ?? "" };
@@ -264,8 +264,8 @@ function parseAnswer(value: unknown): ParsedLine | null {
   const { questions, answers, annotations } = record.data.toolUseResult;
   const text = questions
     .flatMap(({ question }) => {
-      const answer = answers[question];
-      if (answer === undefined) {
+      const answer = answers[question] ?? null;
+      if (answer === null) {
         return [];
       }
       const notes = annotations?.[question]?.notes;
@@ -300,10 +300,10 @@ function parseAssistant(value: unknown): ParsedLine | null {
   return {
     kind: "assistant",
     text: blocks
-      .flatMap((block) => (block.type === "text" && block.text !== undefined && block.text.trim() !== "" ? [block.text.trim()] : []))
+      .flatMap((block) => (block.type === "text" && typeof block.text === "string" && block.text.trim() !== "" ? [block.text.trim()] : []))
       .join("\n"),
     tools: blocks.flatMap((block) =>
-      block.type === "tool_use" && block.id !== undefined && block.name !== undefined
+      block.type === "tool_use" && typeof block.id === "string" && typeof block.name === "string"
         ? [{ id: block.id, name: block.name, input: block.input }]
         : [],
     ),
@@ -325,7 +325,7 @@ function parseAttachment(value: unknown): ParsedLine | null {
 function textOf(content: z.infer<typeof Content>): string {
   return typeof content === "string"
     ? content
-    : content.flatMap((block) => (block.type === "text" && block.text !== undefined ? [block.text] : [])).join("\n");
+    : content.flatMap((block) => (block.type === "text" && typeof block.text === "string" ? [block.text] : [])).join("\n");
 }
 
 function toUtterance(meta: z.infer<typeof RecordMeta>, kind: UtteranceKind, text: string): ParsedLine {
@@ -375,8 +375,8 @@ function invocationsOf(events: Event[], nextBoundary: (i: number) => number): { 
     if (line.kind === "slash") {
       const dir = events
         .slice(index + 1, nextBoundary(index))
-        .flatMap((event) => (event.line.kind === "skill-body" && event.line.toolUseId === null ? [event.line.dir] : []))[0];
-      return dir === undefined ? [] : [{ index, invocation: { kind: "skill", name: line.name, dir } }];
+        .flatMap((event) => (event.line.kind === "skill-body" && event.line.toolUseId === null ? [event.line.dir] : []))[0] ?? null;
+      return dir === null ? [] : [{ index, invocation: { kind: "skill", name: line.name, dir } }];
     }
     return [];
   });

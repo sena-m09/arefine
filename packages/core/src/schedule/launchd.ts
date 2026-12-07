@@ -37,8 +37,8 @@ export function writePlist(env: NodeJS.ProcessEnv, home: string, schedule: Sched
 
 function plist(env: NodeJS.ProcessEnv, home: string, schedule: Schedule, time: ScheduleTime, log: string): string {
   const environment = ENV_KEYS.flatMap((key) => {
-    const value = env[key];
-    return value === undefined ? [] : [`    <key>${key}</key>\n    <string>${escape(value)}</string>`];
+    const value = env[key] ?? null;
+    return value === null ? [] : [`    <key>${key}</key>\n    <string>${escape(value)}</string>`];
   });
   const calendar = [...(schedule === "weekly" ? [["Weekday", 1]] : []), ["Hour", time.hour], ["Minute", time.minute]].map(
     ([key, value]) => `    <key>${key}</key>\n    <integer>${value}</integer>`,

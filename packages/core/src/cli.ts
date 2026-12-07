@@ -48,56 +48,58 @@ const { values, positionals } = parseArgs({
   strict: false,
 });
 
-const [command] = positionals;
+const [command = null] = positionals;
+const repo = typeof values.repo === "string" ? values.repo : null;
 const home = arefineHome(process.env);
 
-if (values.help || command === undefined) {
-  process.stdout.write(USAGE);
-} else if (command === "collect") {
-  guard(() => exclusive(() => printCollected(collect(process.env))));
-} else if ((command === "run" || command === "ack" || command === "publish") && values.repo !== undefined && typeof values.repo !== "string") {
-  process.stderr.write("--repo には owner/name の形でリポジトリを指定してください。\n");
-  process.exitCode = 1;
-} else if (command === "run") {
-  const repo = typeof values.repo === "string" ? values.repo : undefined;
-  guard(() =>
-    exclusive(() =>
-      printRun(
-        run(process.env, {
-          llm: claudeLlm,
-          github: ghGitHub,
-          now: new Date(),
-          onProgress: printProgress,
-          ...(repo === undefined ? {} : { repo }),
-        }),
-        values.scheduled === true,
-      ),
-    ),
-  );
-} else if (command === "publish" && values["dry-run"] === true) {
-  const repo = typeof values.repo === "string" ? values.repo : undefined;
-  guard(() => printPublish(planPublish(process.env, repo === undefined ? {} : { repo })));
-} else if (command === "publish") {
-  const repo = typeof values.repo === "string" ? values.repo : undefined;
-  guard(() =>
-    exclusive(() => {
-      const errors = syncPublished(process.env, ghGitHub);
-      const outcomes = publish(process.env, ghGitHub, new Date(), repo === undefined ? {} : { repo });
-      if (outcomes.length === 0 && errors.length === 0) {
-        process.stdout.write("まだ出していない提案はありません。\n");
-      }
-      printPublished({ outcomes, errors });
-    }),
-  );
-} else if (command === "schedule") {
-  guard(() => printSchedule());
-} else if (command === "ack" && values.user === true) {
-  guard(() => printUserAck());
-} else if (command === "ack") {
-  guard(() => printAck(typeof values.repo === "string" ? values.repo : resolveRepo(process.cwd())));
-} else {
-  process.stderr.write(`不明なコマンドです: ${command}\n使えるコマンドは arefine --help で確認してください。\n`);
-  process.exitCode = 1;
+main();
+
+function main(): void {
+  if (values.help || command === null) {
+    process.stdout.write(USAGE);
+    return;
+  }
+  if ((command === "run" || command === "ack" || command === "publish") && typeof values.repo === "boolean") {
+    process.stderr.write("--repo には owner/name の形でリポジトリを指定してください。\n");
+    process.exitCode = 1;
+    return;
+  }
+  switch (command) {
+    case "collect":
+      guard(() => exclusive(() => printCollected(collect(process.env))));
+      return;
+    case "run":
+      guard(() =>
+        exclusive(() =>
+          printRun(
+            run(process.env, { llm: claudeLlm, github: ghGitHub, now: new Date(), onProgress: printProgress, repo }),
+            values.scheduled === true,
+          ),
+        ),
+      );
+      return;
+    case "publish":
+      guard(() => (values["dry-run"] === true ? printPublish(planPublish(process.env, { repo })) : exclusive(publishPending)));
+      return;
+    case "schedule":
+      guard(() => printSchedule());
+      return;
+    case "ack":
+      guard(() => (values.user === true ? printUserAck() : printAck(repo ?? resolveRepo(process.cwd()))));
+      return;
+    default:
+      process.stderr.write(`不明なコマンドです: ${command}\n使えるコマンドは arefine --help で確認してください。\n`);
+      process.exitCode = 1;
+  }
+}
+
+function publishPending(): void {
+  const errors = syncPublished(process.env, ghGitHub);
+  const outcomes = publish(process.env, ghGitHub, new Date(), { repo });
+  if (outcomes.length === 0 && errors.length === 0) {
+    process.stdout.write("まだ出していない提案はありません。\n");
+  }
+  printPublished({ outcomes, errors });
 }
 
 function guard(action: () => void): void {
@@ -149,13 +151,19 @@ function printPublish(sections: PublishSection[]): void {
 
 function printPublished({ outcomes, errors }: PublishSummary): void {
   for (const outcome of outcomes) {
-    if (outcome.result === "created") {
-      process.stdout.write(`${outcome.target} に issue を出しました: ${outcome.url}（${outcome.item.title}）\n`);
-    } else if (outcome.result === "skipped") {
-      process.stdout.write(`「${outcome.item.title}」は出しません。${outcome.reason}\n`);
-    } else if (outcome.result === "failed") {
-      process.stderr.write(`「${outcome.item.title}」を出せませんでした: ${outcome.error}\n次の実行でやり直します。\n`);
-      process.exitCode = 1;
+    switch (outcome.result) {
+      case "created":
+        process.stdout.write(`${outcome.target} に issue を出しました: ${outcome.url}（${outcome.item.title}）\n`);
+        break;
+      case "skipped":
+        process.stdout.write(`「${outcome.item.title}」は出しません。${outcome.reason}\n`);
+        break;
+      case "failed":
+        process.stderr.write(`「${outcome.item.title}」を出せませんでした: ${outcome.error}\n次の実行でやり直します。\n`);
+        process.exitCode = 1;
+        break;
+      case "waiting":
+        break;
     }
   }
   const waiting = outcomes.filter((outcome) => outcome.result === "waiting").length;
