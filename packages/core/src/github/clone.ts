@@ -18,7 +18,7 @@ export function prepareClone(dir: string, remote: Remote, branch: string): GitHu
     return origin;
   }
   if (origin.value.trim() !== remote.url) {
-    return { ok: false, error: `作業用のコピー ${dir} の origin が ${remote.url} ではありません。このフォルダを消してから、もう一度実行してください。` };
+    return { ok: false, error: `aRefine 専用の clone（${dir}）の origin が ${remote.url} ではありません。このフォルダを消してから、もう一度実行してください。` };
   }
   const fetched = steps(dir, remote, [
     ["fetch", "--quiet", "--prune", "origin"],

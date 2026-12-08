@@ -124,7 +124,7 @@ function setup() {
 }
 
 describe("arefine publish --dry-run", () => {
-  test("publish を有効にしたリポジトリのファイルを書き換える提案は、そのリポジトリに指定のアカウントで Draft PR として出す予定にする", () => {
+  test("publish を有効にしたリポジトリのファイルを書き換える提案は、そのリポジトリに指定のアカウントで PR として出す予定にする", () => {
     const { env, workspace, writeConfig, writeProposals } = setup();
     writeConfig("acme/workspace", "publish:\n  account: alice\n");
     writeProposals({
@@ -294,7 +294,7 @@ describe("arefine publish --dry-run", () => {
     const result = arefine("publish", "--dry-run");
 
     expect(result.status).toBe(0);
-    expect(result.stdout).toContain("Draft PR を acme/workspace に、アカウント alice で出します。");
+    expect(result.stdout).toContain("PR を acme/workspace に、アカウント alice で出します。");
     expect(result.stdout).toContain("    AGENTS.md に書き足す");
     expect(snapshot()).toEqual(before);
   });
@@ -345,7 +345,7 @@ describe("arefine publish", () => {
     expect(publish()).toEqual([]);
   });
 
-  test("Draft PR にする提案は、aRefine の作業用のコピーで書き換えて既定のブランチへの PR にし、利用者のチェックアウトには触らない", () => {
+  test("PR にする提案は、aRefine 専用の clone で書き換えて既定のブランチへの PR にし、利用者のチェックアウトには触らない", () => {
     const { workspace, origin, writeConfig, writeProposals, prs, issues, publish } = setup();
     writeConfig("acme/workspace", "publish:\n  account: alice\n");
     writeProposals({ title: "fetch を直接呼ばない決まりを書く", change: "AGENTS.md に書き足す", files: [join(workspace, "AGENTS.md")], delivery: "pr" });
@@ -364,7 +364,7 @@ describe("arefine publish", () => {
     expect(issues).toEqual([]);
   });
 
-  test("Draft PR を作ったのに記録できずに止まっても、次の publish では書き換え直さず、開いている PR を記録する", () => {
+  test("PR を作ったのに記録できずに止まっても、次の publish では書き換え直さず、開いている PR を記録する", () => {
     const { home, workspace, writeConfig, writeProposals, prs, editing, publish } = setup();
     writeConfig("acme/workspace", "publish:\n  account: alice\n");
     writeProposals({ title: "fetch を直接呼ばない決まりを書く", change: "AGENTS.md に書き足す", files: [join(workspace, "AGENTS.md")], delivery: "pr" });
@@ -454,7 +454,7 @@ describe("arefine publish", () => {
     const outcomes = publish();
 
     expect(outcomes.map((outcome) => (outcome.result === "created" ? outcome.note : outcome.result))).toEqual([
-      "書き換えるファイル（linked.md）が作業用のコピーの外を指しているので、PR でなく issue にしました。",
+      "書き換えるファイル（linked.md）が aRefine 専用の clone の外を指しているので、PR でなく issue にしました。",
     ]);
     expect(existsSync(join(home, "acme__workspace", "outside.md"))).toBe(false);
     expect(existsSync(join(root, "outside.md"))).toBe(false);
@@ -462,7 +462,7 @@ describe("arefine publish", () => {
     expect(issues).toHaveLength(1);
   });
 
-  test("作業用のコピーの origin が出す先と違えば、作業用のコピーを作り直さずに止める", () => {
+  test("aRefine 専用の clone の origin が出す先と違えば、clone を作り直さずに止める", () => {
     const { root, home, workspace, writeConfig, writeProposals, remoteUrl, publish } = setup();
     writeConfig("acme/workspace", "publish:\n  account: alice\n");
     writeProposals({ title: "AGENTS.md に書く", change: "書き足す", files: [join(workspace, "AGENTS.md")], delivery: "pr", groups: ["I-001"] });
@@ -475,7 +475,7 @@ describe("arefine publish", () => {
     const outcomes = publish();
 
     expect(outcomes.map((outcome) => (outcome.result === "failed" ? outcome.error : outcome.result))).toEqual([
-      `作業用のコピー ${clone} の origin が ${join(root, "other.git")} ではありません。このフォルダを消してから、もう一度実行してください。`,
+      `aRefine 専用の clone（${clone}）の origin が ${join(root, "other.git")} ではありません。このフォルダを消してから、もう一度実行してください。`,
     ]);
     expect(readFileSync(join(clone, "notes.txt"), "utf8")).toBe("残しておくメモ\n");
   });

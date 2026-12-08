@@ -88,7 +88,7 @@ export const ghGitHub: GitHub = {
     return createdFrom(
       gh(
         account,
-        ["pr", "create", "-R", target, "--draft", "--base", base, "--head", head, "--title", title, "--body-file", "-", "--label", LABEL],
+        ["pr", "create", "-R", target, "--base", base, "--head", head, "--title", title, "--body-file", "-", "--label", LABEL],
         body,
       ),
       "pull",

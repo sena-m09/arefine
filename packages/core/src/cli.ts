@@ -25,8 +25,8 @@ const USAGE = `arefine - コーディングエージェントのセッション�
 
 コマンド:
   collect        セッションログの新しい分から人間の発話を取り出し、候補として保存する
-  run            collect のあと、候補から修正指示を拾い、有効な観点の提案をレポートにまとめ、publish を有効にしたリポジトリに Draft PR か issue として出す
-  publish        観点の提案のうち、まだ出していないものを、publish を有効にしたリポジトリに Draft PR か issue として出す
+  run            collect のあと、候補から修正指示を拾い、有効な観点の提案をレポートにまとめ、publish を有効にしたリポジトリに PR か issue として出す
+  publish        観点の提案のうち、まだ出していないものを、publish を有効にしたリポジトリに PR か issue として出す
   schedule       run を launchd から定期実行するための plist を書き出し、登録と解除の手順を表示する
   ack            いまいるリポジトリの提案を、すべて読んだことにする。セッションの開始時に知らせなくなる
 
@@ -137,7 +137,7 @@ function printPublish(sections: PublishSection[]): void {
     process.stdout.write(`${beforeParticle(repo)}の提案\n\n`);
     for (const item of items) {
       const groups = item.groups.length === 0 ? "" : `（${item.groups.join("・")}）`;
-      const kind = item.kind === "pr" ? "Draft PR" : "issue";
+      const kind = item.kind === "pr" ? "PR" : "issue";
       const lines = [
         `・${item.title}${groups}`,
         ...(item.skip === null
@@ -162,7 +162,7 @@ function printPublished({ outcomes, errors }: PublishSummary): void {
     switch (outcome.result) {
       case "created":
         process.stdout.write(
-          `${outcome.target} に ${outcome.kind === "pr" ? "Draft PR" : "issue"} を出しました: ${outcome.url}（${outcome.item.title}）\n${outcome.note === null ? "" : `  ${outcome.note}\n`}`,
+          `${outcome.target} に ${outcome.kind === "pr" ? "PR" : "issue"} を出しました: ${outcome.url}（${outcome.item.title}）\n${outcome.note === null ? "" : `  ${outcome.note}\n`}`,
         );
         break;
       case "skipped":

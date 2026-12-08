@@ -281,7 +281,7 @@ function applyEdits(dir: string, files: string[], edits: Edit[]): string | null 
   }
   const unsafe = [...new Set(edits.map((edit) => edit.file))].filter((file) => !writableInside(dir, file));
   if (unsafe.length > 0) {
-    return `書き換えるファイル（${unsafe.join("、")}）が作業用のコピーの外を指しているので、`;
+    return `書き換えるファイル（${unsafe.join("、")}）が aRefine 専用の clone の外を指しているので、`;
   }
   const contents = new Map<string, string>();
   for (const { file, old_text, new_text } of edits) {
