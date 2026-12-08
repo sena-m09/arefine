@@ -1,10 +1,12 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, onTestFinished, test } from "vitest";
-import type { GitHub } from "../src/github/gh.ts";
+import type { GitHub, PullRequest } from "../src/github/gh.ts";
+import type { Llm } from "../src/llm/claude.ts";
+import { Budget } from "../src/pipeline/budget.ts";
 import { planPublish, publish } from "../src/pipeline/publish.ts";
 
 const cli = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
@@ -24,9 +26,20 @@ function setup() {
     execFileSync("git", ["-C", folder, "remote", "add", "origin", origin]);
   }
   writeFileSync(join(workspace, "AGENTS.md"), "# workspace\n");
+  const origin = join(root, "origin.git");
+  const seed = join(root, "seed");
+  const identity = { GIT_AUTHOR_NAME: "alice", GIT_AUTHOR_EMAIL: "alice@example.com", GIT_COMMITTER_NAME: "alice", GIT_COMMITTER_EMAIL: "alice@example.com" };
+  execFileSync("git", ["init", "-q", "--bare", "-b", "main", origin]);
+  execFileSync("git", ["clone", "-q", origin, seed], { stdio: "ignore" });
+  writeFileSync(join(seed, "AGENTS.md"), "# workspace\n");
+  execFileSync("git", ["-C", seed, "add", "AGENTS.md"]);
+  execFileSync("git", ["-C", seed, "commit", "-q", "-m", "init"], { env: { ...process.env, ...identity } });
+  execFileSync("git", ["-C", seed, "push", "-q", "origin", "main"]);
   const dirOf = (repo: string) => join(home, repo.replace("/", "__"));
   const env = { ...process.env, AREFINE_HOME: home };
   const issues: { target: string; account: string; title: string; body: string }[] = [];
+  const prs: ({ target: string; account: string; url: string } & PullRequest)[] = [];
+  const remoteUrl = { value: origin };
   const open = { count: 0 };
   const failures: string[] = [];
   const github: GitHub = {
@@ -40,6 +53,26 @@ function setup() {
       return { ok: true, value: { number: issues.length, url: `https://github.com/${target}/issues/${issues.length}` } };
     },
     state: () => ({ ok: true, value: "open" }),
+    remote: () => ({ ok: true, value: { url: remoteUrl.value, env: identity } }),
+    findPullRequest: (target, _account, head) => {
+      const found = prs.find((pr) => pr.target === target && pr.head === head);
+      return { ok: true, value: found === undefined ? null : { number: prs.indexOf(found) + 1, url: found.url } };
+    },
+    createPullRequest: (target, account, pr) => {
+      const url = `https://github.com/${target}/pull/${prs.length + 1}`;
+      prs.push({ target, account, url, ...pr });
+      return { ok: true, value: { number: prs.length, url } };
+    },
+  };
+  const editing = {
+    applied: true,
+    reason: "",
+    edits: [{ file: "AGENTS.md", old_text: "# workspace\n", new_text: "# workspace\n- fetch を直接呼ばない\n" }],
+    calls: 0,
+  };
+  const llm: Llm = () => {
+    editing.calls += 1;
+    return { ok: true, output: { applied: editing.applied, reason: editing.reason, edits: editing.edits }, costUsd: 0.1 };
   };
 
   return {
@@ -76,11 +109,16 @@ function setup() {
       );
     },
     issues,
+    prs,
+    origin,
+    seed,
+    remoteUrl,
+    editing,
     setOpenCount: (count: number) => {
       open.count = count;
     },
     failNext: (error: string) => failures.push(error),
-    publish: () => publish(env, github, new Date("2026-11-06T03:00:00.000Z")),
+    publish: (budgetUsd = 5) => publish(env, github, { llm, budget: new Budget(budgetUsd) }, new Date("2026-11-06T03:00:00.000Z")),
     arefine: (...args: string[]) => spawnSync(process.execPath, [cli, ...args], { encoding: "utf8", env }),
   };
 }
@@ -164,6 +202,7 @@ describe("arefine publish --dry-run", () => {
     writeProposals(
       { title: "settings で止める", change: "deny に足す", files: [join(workspace, ".claude/settings.json")], delivery: "pr", groups: ["I-001"] },
       { title: "CI で止める", change: "workflow を足す", files: [join(workspace, ".github/workflows/check.yml")], delivery: "pr", groups: ["I-002"] },
+      { title: "配布する hook で止める", change: "hook を足す", files: [join(workspace, "claude/hooks/guard.sh")], delivery: "pr", groups: ["I-003"] },
     );
 
     const [section] = planPublish(env);
@@ -171,6 +210,7 @@ describe("arefine publish --dry-run", () => {
     expect(section?.items.map(({ title, kind }) => ({ title, kind }))).toEqual([
       { title: "settings で止める", kind: "issue" },
       { title: "CI で止める", kind: "issue" },
+      { title: "配布する hook で止める", kind: "issue" },
     ]);
   });
 
@@ -305,29 +345,156 @@ describe("arefine publish", () => {
     expect(publish()).toEqual([]);
   });
 
-  test("Draft PR にする提案は、まだ出さずに残す", () => {
-    const { workspace, writeConfig, writeProposals, issues, publish } = setup();
+  test("Draft PR にする提案は、aRefine の作業用のコピーで書き換えて既定のブランチへの PR にし、利用者のチェックアウトには触らない", () => {
+    const { workspace, origin, writeConfig, writeProposals, prs, issues, publish } = setup();
     writeConfig("acme/workspace", "publish:\n  account: alice\n");
-    writeProposals({ title: "rule を足す", change: "書き足す", files: [join(workspace, ".claude/rules/fetch.md")], delivery: "pr" });
+    writeProposals({ title: "fetch を直接呼ばない決まりを書く", change: "AGENTS.md に書き足す", files: [join(workspace, "AGENTS.md")], delivery: "pr" });
 
-    expect(publish().map(({ result }) => result)).toEqual(["waiting"]);
-    expect(publish().map(({ result }) => result)).toEqual(["waiting"]);
+    publish();
+    publish();
+
+    expect(prs.map(({ target, account, title, base }) => ({ target, account, title, base }))).toEqual([
+      { target: "acme/workspace", account: "alice", title: "fetch を直接呼ばない決まりを書く", base: "main" },
+    ]);
+    expect(prs[0]?.body).toContain("取り入れないときは、マージせずに閉じてください。");
+    expect(execFileSync("git", ["-C", origin, "show", `${prs[0]?.head ?? ""}:AGENTS.md`], { encoding: "utf8" })).toBe(
+      "# workspace\n- fetch を直接呼ばない\n",
+    );
+    expect(readFileSync(join(workspace, "AGENTS.md"), "utf8")).toBe("# workspace\n");
     expect(issues).toEqual([]);
   });
 
+  test("Draft PR を作ったのに記録できずに止まっても、次の publish では書き換え直さず、開いている PR を記録する", () => {
+    const { home, workspace, writeConfig, writeProposals, prs, editing, publish } = setup();
+    writeConfig("acme/workspace", "publish:\n  account: alice\n");
+    writeProposals({ title: "fetch を直接呼ばない決まりを書く", change: "AGENTS.md に書き足す", files: [join(workspace, "AGENTS.md")], delivery: "pr" });
+    publish();
+    rmSync(join(home, "acme__workspace", "refiners", "prevent", "published.json"));
+
+    const outcomes = publish();
+
+    expect(outcomes.map(({ result }) => result)).toEqual(["created"]);
+    expect(prs).toHaveLength(1);
+    expect(editing.calls).toBe(1);
+  });
+
+  test("書き換えても差分が出なかった提案は、PR も issue も出さず、次の publish で書き換え直さない", () => {
+    const { workspace, writeConfig, writeProposals, prs, issues, editing, publish } = setup();
+    writeConfig("acme/workspace", "publish:\n  account: alice\n");
+    writeProposals({ title: "すでにある決まりを書く", change: "AGENTS.md に書き足す", files: [join(workspace, "AGENTS.md")], delivery: "pr" });
+    editing.edits = [{ file: "AGENTS.md", old_text: "# workspace\n", new_text: "# workspace\n" }];
+
+    expect(publish().map(({ result }) => result)).toEqual(["skipped"]);
+    expect(publish()).toEqual([]);
+    expect(prs).toEqual([]);
+    expect(issues).toEqual([]);
+    expect(editing.calls).toBe(1);
+  });
+
+  test("claude が取り入れられないと答えた提案は、PR も issue も出さず、次の publish で考え直させない", () => {
+    const { workspace, writeConfig, writeProposals, prs, issues, editing, publish } = setup();
+    writeConfig("acme/workspace", "publish:\n  account: alice\n");
+    writeProposals({ title: "すでにある決まりを書く", change: "AGENTS.md に書き足す", files: [join(workspace, "AGENTS.md")], delivery: "pr" });
+    editing.applied = false;
+    editing.reason = "AGENTS.md にもう書いてあります。";
+    editing.edits = [];
+
+    expect(publish().map((outcome) => (outcome.result === "skipped" ? outcome.reason : outcome.result))).toEqual([
+      "書き換えなかったので、出しません。AGENTS.md にもう書いてあります。",
+    ]);
+    expect(publish()).toEqual([]);
+    expect(prs).toEqual([]);
+    expect(issues).toEqual([]);
+    expect(editing.calls).toBe(1);
+  });
+
+  test.each([
+    [
+      "提案に挙げていないファイルまで書き換えようとした",
+      { file: ".claude/settings.json", old_text: "", new_text: "{}\n" },
+      "提案に挙げていないファイル（.claude/settings.json）まで書き換えようとしたので、PR でなく issue にしました。",
+    ],
+    [
+      "書き換える箇所を 1 つに決められなかった",
+      { file: "AGENTS.md", old_text: "# 見出しがない\n", new_text: "# workspace\n- fetch を直接呼ばない\n" },
+      "AGENTS.md の中で書き換える箇所を 1 つに決められなかったので、PR でなく issue にしました。",
+    ],
+    [
+      "書き換えた中身に手元のパスが入った",
+      { file: "AGENTS.md", old_text: "# workspace\n", new_text: "# workspace\n- /Users/alice/works/app を見る\n" },
+      "書き換えた中身に手元のパスが入っているので、PR でなく issue にしました。",
+    ],
+  ])("%s書き換えは PR にせず、同じ提案を issue として出す", (_, edit, note) => {
+    const { workspace, writeConfig, writeProposals, prs, issues, editing, publish } = setup();
+    writeConfig("acme/workspace", "publish:\n  account: alice\n");
+    writeProposals({ title: "fetch を直接呼ばない決まりを書く", change: "AGENTS.md に書き足す", files: [join(workspace, "AGENTS.md")], delivery: "pr" });
+    editing.edits = [edit];
+
+    const outcomes = publish();
+
+    expect(outcomes.map((outcome) => (outcome.result === "created" ? { kind: outcome.kind, note: outcome.note } : outcome.result))).toEqual([
+      { kind: "issue", note },
+    ]);
+    expect(prs).toEqual([]);
+    expect(issues[0]?.body).toContain("「Close as not planned」で閉じてください。");
+  });
+
+  test("リポジトリの外を指す symlink は書き換えずに、同じ提案を issue として出す", () => {
+    const { root, home, workspace, seed, writeConfig, writeProposals, prs, issues, editing, publish } = setup();
+    symlinkSync("../outside.md", join(seed, "linked.md"));
+    execFileSync("git", ["-C", seed, "add", "linked.md"]);
+    execFileSync("git", ["-C", seed, "commit", "-q", "-m", "link"], {
+      env: { ...process.env, GIT_AUTHOR_NAME: "alice", GIT_AUTHOR_EMAIL: "alice@example.com", GIT_COMMITTER_NAME: "alice", GIT_COMMITTER_EMAIL: "alice@example.com" },
+    });
+    execFileSync("git", ["-C", seed, "push", "-q", "origin", "main"]);
+    writeConfig("acme/workspace", "publish:\n  account: alice\n");
+    writeProposals({ title: "linked.md に書く", change: "書き足す", files: [join(workspace, "linked.md")], delivery: "pr" });
+    editing.edits = [{ file: "linked.md", old_text: "", new_text: "- fetch を直接呼ばない\n" }];
+
+    const outcomes = publish();
+
+    expect(outcomes.map((outcome) => (outcome.result === "created" ? outcome.note : outcome.result))).toEqual([
+      "書き換えるファイル（linked.md）が作業用のコピーの外を指しているので、PR でなく issue にしました。",
+    ]);
+    expect(existsSync(join(home, "acme__workspace", "outside.md"))).toBe(false);
+    expect(existsSync(join(root, "outside.md"))).toBe(false);
+    expect(prs).toEqual([]);
+    expect(issues).toHaveLength(1);
+  });
+
+  test("作業用のコピーの origin が出す先と違えば、作業用のコピーを作り直さずに止める", () => {
+    const { root, home, workspace, writeConfig, writeProposals, remoteUrl, publish } = setup();
+    writeConfig("acme/workspace", "publish:\n  account: alice\n");
+    writeProposals({ title: "AGENTS.md に書く", change: "書き足す", files: [join(workspace, "AGENTS.md")], delivery: "pr", groups: ["I-001"] });
+    publish();
+    const clone = join(home, "acme__workspace", "clone");
+    writeFileSync(join(clone, "notes.txt"), "残しておくメモ\n");
+    remoteUrl.value = join(root, "other.git");
+    writeProposals({ title: "別の決まりを書く", change: "書き足す", files: [join(workspace, "AGENTS.md")], delivery: "pr", groups: ["I-002"] });
+
+    const outcomes = publish();
+
+    expect(outcomes.map((outcome) => (outcome.result === "failed" ? outcome.error : outcome.result))).toEqual([
+      `作業用のコピー ${clone} の origin が ${join(root, "other.git")} ではありません。このフォルダを消してから、もう一度実行してください。`,
+    ]);
+    expect(readFileSync(join(clone, "notes.txt"), "utf8")).toBe("残しておくメモ\n");
+  });
+
   test("同じまとまりから出た提案が 2 件あれば、先の提案がまだ出せなくても、あとの提案を出さないとは決めない", () => {
-    const { workspace, writeConfig, writeProposals, issues, publish } = setup();
+    const { workspace, writeConfig, writeProposals, prs, issues, publish } = setup();
     writeConfig("acme/workspace", "publish:\n  account: alice\n");
     writeProposals(
-      { title: "rule を足す", change: "書き足す", files: [join(workspace, ".claude/rules/fetch.md")], delivery: "pr", groups: ["I-001"] },
+      { title: "AGENTS.md に決まりを足す", change: "書き足す", files: [join(workspace, "AGENTS.md")], delivery: "pr", groups: ["I-001"] },
       { title: "AGENTS.md に書く", change: "書き足す", files: [join(workspace, "AGENTS.md")], delivery: "issue", groups: ["I-001"] },
     );
 
-    expect(publish().map(({ item, result }) => ({ title: item.title, result }))).toEqual([
-      { title: "rule を足す", result: "waiting" },
+    expect(publish(0).map(({ item, result }) => ({ title: item.title, result }))).toEqual([
+      { title: "AGENTS.md に決まりを足す", result: "waiting" },
       { title: "AGENTS.md に書く", result: "waiting" },
     ]);
-    expect(publish().map(({ result }) => result)).toEqual(["waiting", "waiting"]);
+    expect(publish().map(({ result }) => result)).toEqual(["created", "waiting"]);
+    expect(publish().map(({ result }) => result)).toEqual(["skipped"]);
+    expect(prs.map(({ title }) => title)).toEqual(["AGENTS.md に決まりを足す"]);
     expect(issues).toEqual([]);
   });
 

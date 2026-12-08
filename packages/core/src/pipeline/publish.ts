@@ -1,10 +1,14 @@
-import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { z } from "zod";
 import { readRepoConfig } from "../config/config.ts";
 import { UNKNOWN_REPO_DIR, arefineHome, repoDir } from "../config/paths.ts";
-import type { GitHub, GitHubResult } from "../github/gh.ts";
+import { commitAndPush, prepareClone, stagedChange } from "../github/clone.ts";
+import type { GitHub, GitHubResult, ItemKind } from "../github/gh.ts";
+import type { Llm } from "../llm/claude.ts";
+import type { Budget } from "./budget.ts";
 import { parseJson } from "./jsonl.ts";
 import { readObservations } from "./observation.ts";
 import { proposalsFile, readProposals } from "./proposals.ts";
@@ -20,22 +24,45 @@ const QUOTE_LENGTH = 20;
 const SHORTEST_UTTERANCE = 12;
 const MIN_NON_ASCII_IN_QUOTE = 5;
 
+const CLONE_DIR = "clone";
+
 const ISSUE_ONLY_FILES = [
-  /^\.claude\/settings(\.local)?\.json$/,
-  /^\.claude\/hooks\//,
-  /^\.github\//,
-  /^\.husky\//,
-  /^lefthook\.ya?ml$/,
+  /(^|\/)\.?claude\/settings(\.local)?\.json$/,
+  /(^|\/)\.?claude\/hooks\//,
+  /(^|\/)\.github\//,
+  /(^|\/)\.husky\//,
+  /(^|\/)lefthook\.ya?ml$/,
 ];
 
+const EDIT_TOOLS = ["Read", "Glob", "Grep"];
+
+const EDIT_SYSTEM = `あなたは、改善の提案をリポジトリに取り入れるための書き換えを考える役です。
+作業フォルダは、そのリポジトリの既定のブランチを写したものです。ファイルを読んで、提案の「書き換えるファイル」をどう書き換えるかを edits で返してください。あなたはファイルに書き込みません。返した edits を、そのまま順に当てます。
+- file は、提案の「書き換えるファイル」に挙げたパスをそのまま書きます。ほかのファイルは書き換えません
+- 既にあるファイルを書き換えるときは、old_text にいまのファイルからそのまま写した部分を書き、new_text に置き換えたあとの文を書きます。old_text は、そのファイルの中にちょうど 1 回だけ出てくる長さにします
+- 新しいファイルを作るときは、old_text を空にし、new_text にファイルの中身をすべて書きます
+- そのファイルとリポジトリの既存の書き方（言語・見出し・番号の振り方）に合わせます
+提案がすでに取り入れられているときや、ファイルの中身が提案と食い違っていて取り入れられないときは、edits を空にして applied を false にし、reason に理由を書いてください。`;
+
+const EditOutput = z.object({
+  applied: z.boolean(),
+  reason: z.string(),
+  edits: z.array(z.object({ file: z.string(), old_text: z.string(), new_text: z.string() })),
+});
+type Edit = z.infer<typeof EditOutput>["edits"][number];
+
 const CandidateText = z.object({ id: z.string(), text: z.string() });
+
+export type Editor = { llm: Llm; budget: Budget };
 
 export type PublishItem = {
   dir: string;
   refiner: string;
   proposal: { at: string; title: string };
   title: string;
+  change: string;
   body: string;
+  utterances: string[];
   groups: string[];
   kind: Delivery;
   target: string | null;
@@ -49,7 +76,7 @@ export type PublishItem = {
 export type PublishSection = { repo: string; items: PublishItem[] };
 
 export type PublishOutcome =
-  | { item: PublishItem; result: "created"; target: string; number: number; url: string }
+  | { item: PublishItem; result: "created"; kind: ItemKind; target: string; number: number; url: string; note: string | null }
   | { item: PublishItem; result: "skipped"; reason: string }
   | { item: PublishItem; result: "waiting"; reason: string }
   | { item: PublishItem; result: "failed"; error: string };
@@ -100,11 +127,19 @@ export function syncPublished(env: NodeJS.ProcessEnv, github: GitHub): string[] 
   return errors;
 }
 
-export function publish(env: NodeJS.ProcessEnv, github: GitHub, now: Date, options: { repo?: string } = {}): PublishOutcome[] {
+export function publish(
+  env: NodeJS.ProcessEnv,
+  github: GitHub,
+  editor: Editor,
+  now: Date,
+  options: { repo?: string } = {},
+): PublishOutcome[] {
+  const home = arefineHome(env);
+  const context = { home, known: existsSync(home) ? repoNames(home) : [] };
   const counts = new Map<string, GitHubResult<number>>();
   const outcomes: PublishOutcome[] = [];
   for (const item of planPublish(env, options).flatMap((section) => section.items)) {
-    const outcome = publishItem(item, github, counts);
+    const outcome = publishItem(item, github, editor, context, counts);
     if (outcome.result === "created" || outcome.result === "skipped") {
       writePublished(item.dir, item.refiner, [...readPublished(item.dir, item.refiner), record(item, outcome, now)]);
     }
@@ -113,18 +148,25 @@ export function publish(env: NodeJS.ProcessEnv, github: GitHub, now: Date, optio
   return outcomes;
 }
 
-function publishItem(item: PublishItem, github: GitHub, counts: Map<string, GitHubResult<number>>): PublishOutcome {
+type Place = { target: string; account: string };
+type Context = { home: string; known: string[] };
+
+function publishItem(
+  item: PublishItem,
+  github: GitHub,
+  editor: Editor,
+  context: Context,
+  counts: Map<string, GitHubResult<number>>,
+): PublishOutcome {
   if (item.skip !== null) {
     return item.retry ? { item, result: "waiting", reason: item.skip } : { item, result: "skipped", reason: item.skip };
   }
   if (item.target === null || item.account === null) {
     return { item, result: "waiting", reason: "出す先が決まっていません。" };
   }
-  if (item.kind === "pr") {
-    return { item, result: "waiting", reason: "Draft PR を出す処理はまだないので、出せるようになってから出します。" };
-  }
-  const count = counts.get(item.target) ?? github.openCount(item.target, item.account);
-  counts.set(item.target, count);
+  const place = { target: item.target, account: item.account };
+  const count = counts.get(place.target) ?? github.openCount(place.target, place.account);
+  counts.set(place.target, count);
   if (!count.ok) {
     return { item, result: "failed", error: count.error };
   }
@@ -132,15 +174,148 @@ function publishItem(item: PublishItem, github: GitHub, counts: Map<string, GitH
     return {
       item,
       result: "waiting",
-      reason: `${item.target} に aRefine が出して開いたままの issue と PR が ${OPEN_LIMIT} 件あるので、閉じられてから出します。`,
+      reason: `${place.target} に aRefine が出して開いたままの issue と PR が ${OPEN_LIMIT} 件あるので、閉じられてから出します。`,
     };
   }
-  const created = github.createIssue(item.target, item.account, { title: item.title, body: item.body });
-  if (!created.ok) {
-    return { item, result: "failed", error: created.error };
+  const outcome = item.kind === "pr" ? pullRequest(item, place, github, editor, context) : issue(item, place, github, item.body, null);
+  if (outcome.result === "created") {
+    counts.set(place.target, { ok: true, value: count.value + 1 });
   }
-  counts.set(item.target, { ok: true, value: count.value + 1 });
-  return { item, result: "created", target: item.target, ...created.value };
+  return outcome;
+}
+
+function issue(item: PublishItem, place: Place, github: GitHub, body: string, note: string | null): PublishOutcome {
+  const created = github.createIssue(place.target, place.account, { title: item.title, body });
+  return created.ok
+    ? { item, result: "created", kind: "issue", target: place.target, note, ...created.value }
+    : { item, result: "failed", error: created.error };
+}
+
+function pullRequest(item: PublishItem, place: Place, github: GitHub, editor: Editor, context: Context): PublishOutcome {
+  const branch = branchName(item);
+  const found = github.findPullRequest(place.target, place.account, branch);
+  if (!found.ok) {
+    return { item, result: "failed", error: found.error };
+  }
+  if (found.value !== null) {
+    return { item, result: "created", kind: "pr", target: place.target, note: null, ...found.value };
+  }
+  if (editor.budget.exhausted) {
+    return { item, result: "waiting", reason: "LLM の予算を使い切ったので、次の実行で書き換えます。" };
+  }
+  const remote = github.remote(place.target, place.account);
+  if (!remote.ok) {
+    return { item, result: "failed", error: remote.error };
+  }
+  const dir = join(repoDir(context.home, place.target), CLONE_DIR);
+  const prepared = prepareClone(dir, remote.value, branch);
+  if (!prepared.ok) {
+    return { item, result: "failed", error: prepared.error };
+  }
+  const edited = edit(item, dir, editor);
+  if (!edited.ok) {
+    return { item, result: "failed", error: edited.error };
+  }
+  if (!edited.value.applied) {
+    return { item, result: "skipped", reason: `書き換えなかったので、出しません。${edited.value.reason}` };
+  }
+  const fallback = (problem: string) =>
+    issue(item, place, github, proposalBody("issue", item.refiner, item.change, item.files), `${problem}PR でなく issue にしました。`);
+  const unapplied = applyEdits(dir, item.files, edited.value.edits);
+  if (unapplied !== null) {
+    return fallback(unapplied);
+  }
+  const change = stagedChange(dir, remote.value);
+  if (!change.ok) {
+    return { item, result: "failed", error: change.error };
+  }
+  if (change.value.files.length === 0) {
+    return { item, result: "skipped", reason: "書き換えても差分が出なかったので、出しません。" };
+  }
+  const leaked = leaks(change.value.added, "書き換えた中身", place.target, context.known, item.utterances);
+  if (leaked !== null) {
+    return fallback(leaked);
+  }
+  const pushed = commitAndPush(dir, remote.value, branch, item.title);
+  if (!pushed.ok) {
+    return { item, result: "failed", error: pushed.error };
+  }
+  const created = github.createPullRequest(place.target, place.account, {
+    title: item.title,
+    body: item.body,
+    head: branch,
+    base: prepared.value.base,
+  });
+  return created.ok
+    ? { item, result: "created", kind: "pr", target: place.target, note: null, ...created.value }
+    : { item, result: "failed", error: created.error };
+}
+
+function branchName(item: PublishItem): string {
+  const hash = createHash("sha1").update([item.dir, item.proposal.at, item.proposal.title].join("\n")).digest("hex").slice(0, 8);
+  return `arefine/${item.refiner}/${item.groups.join("-")}-${hash}`;
+}
+
+function edit(item: PublishItem, dir: string, editor: Editor): GitHubResult<z.infer<typeof EditOutput>> {
+  const result = editor.llm({
+    system: EDIT_SYSTEM,
+    prompt: [`提案: ${item.title}`, "", item.change.trim(), "", "書き換えるファイル:", ...item.files.map((file) => `- ${file}`)].join("\n"),
+    schema: z.toJSONSchema(EditOutput),
+    maxBudgetUsd: editor.budget.remainingUsd,
+    cwd: dir,
+    tools: EDIT_TOOLS,
+    allow: [],
+  });
+  editor.budget.charge(result.costUsd);
+  if (!result.ok) {
+    return { ok: false, error: result.error };
+  }
+  const parsed = EditOutput.safeParse(result.output);
+  return parsed.success ? { ok: true, value: parsed.data } : { ok: false, error: "書き換えた claude の答えが想定した形ではありません。" };
+}
+
+function applyEdits(dir: string, files: string[], edits: Edit[]): string | null {
+  const extra = [...new Set(edits.map((edit) => edit.file).filter((file) => !files.includes(file)))];
+  if (extra.length > 0) {
+    return `提案に挙げていないファイル（${extra.join("、")}）まで書き換えようとしたので、`;
+  }
+  const unsafe = [...new Set(edits.map((edit) => edit.file))].filter((file) => !writableInside(dir, file));
+  if (unsafe.length > 0) {
+    return `書き換えるファイル（${unsafe.join("、")}）が作業用のコピーの外を指しているので、`;
+  }
+  const contents = new Map<string, string>();
+  for (const { file, old_text, new_text } of edits) {
+    const current = contents.get(file) ?? readIfExists(join(dir, file));
+    if (old_text === "") {
+      if (current !== null) {
+        return `既にある ${file} を新しいファイルとして書こうとしたので、`;
+      }
+      contents.set(file, new_text);
+      continue;
+    }
+    if (current === null || current.split(old_text).length !== 2) {
+      return `${file} の中で書き換える箇所を 1 つに決められなかったので、`;
+    }
+    contents.set(file, current.replace(old_text, () => new_text));
+  }
+  for (const [file, text] of contents) {
+    mkdirSync(dirname(join(dir, file)), { recursive: true });
+    writeFileSync(join(dir, file), text);
+  }
+  return null;
+}
+
+function writableInside(dir: string, file: string): boolean {
+  const path = join(dir, file);
+  return inside(dir, path) && !(existsSync(dirname(path)) && lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink());
+}
+
+function readIfExists(path: string): string | null {
+  return existsSync(path) ? readFileSync(path, "utf8") : null;
+}
+
+function isIssueOnly(file: string): boolean {
+  return ISSUE_ONLY_FILES.some((pattern) => pattern.test(file));
 }
 
 function record(
@@ -151,7 +326,7 @@ function record(
   const base = { at: now.toISOString(), proposal: item.proposal, groups: item.groups };
   return outcome.result === "skipped"
     ? { ...base, kind: "skipped", reason: outcome.reason }
-    : { ...base, kind: item.kind, target: outcome.target, number: outcome.number, url: outcome.url, state: "open" };
+    : { ...base, kind: outcome.kind, target: outcome.target, number: outcome.number, url: outcome.url, state: "open" };
 }
 
 function sourceDirs(home: string, options: { repo?: string }): { repo: string; dir: string }[] {
@@ -224,7 +399,9 @@ function planItem(
     refiner,
     proposal: { at: proposal.at, title: proposal.title },
     title: proposal.title,
-    body: issueBody(refiner, proposal.change, proposal.files),
+    change: proposal.change,
+    body: proposalBody(proposal.delivery, refiner, proposal.change, proposal.files),
+    utterances: [],
     groups: proposal.groups,
     kind: proposal.delivery,
     target: null,
@@ -242,8 +419,9 @@ function planItem(
   }
   const { target, root } = located;
   const files = proposal.files.map((file) => relative(root, realFile(absolute(proposal.workdir ?? root, file))));
-  const body = issueBody(refiner, proposal.change, files);
-  const leaked = leaks(`${proposal.title}\n${body}`, target, known, groupTexts(proposal.groups));
+  const body = proposalBody("issue", refiner, proposal.change, files);
+  const utterances = groupTexts(proposal.groups);
+  const leaked = leaks(`${proposal.title}\n${body}`, "本文", target, known, utterances);
   if (leaked !== null) {
     return { ...base, target, files, body, skip: `${leaked}レポートにだけ残します。` };
   }
@@ -258,7 +436,7 @@ function planItem(
       skip: `${target} の config.yaml で publish を有効にしていないので、レポートにだけ残します。`,
     };
   }
-  const issueOnly = files.filter((file) => ISSUE_ONLY_FILES.some((pattern) => pattern.test(file)));
+  const issueOnly = files.filter(isIssueOnly);
   const notes =
     proposal.delivery !== "pr"
       ? []
@@ -269,19 +447,22 @@ function planItem(
           : proposal.loosens_approval
             ? ["承認や確認を省く方向の変更なので、PR でなく issue にします。"]
             : [];
+  const kind = notes.length > 0 ? "issue" : proposal.delivery;
   return {
     ...base,
-    kind: notes.length > 0 ? "issue" : proposal.delivery,
+    kind,
     target,
     account: publish.account,
     files,
-    body,
+    body: proposalBody(kind, refiner, proposal.change, files),
+    utterances,
     skip: null,
     notes,
   };
 }
 
-function issueBody(refiner: string, change: string, files: string[]): string {
+function proposalBody(kind: Delivery, refiner: string, change: string, files: string[]): string {
+  const reject = kind === "pr" ? "マージせずに閉じてください" : "「Close as not planned」で閉じてください";
   return [
     change.trim(),
     "",
@@ -289,7 +470,7 @@ function issueBody(refiner: string, change: string, files: string[]): string {
     "",
     `書き換えるファイル: ${files.map((file) => `\`${file}\``).join("、")}`,
     "",
-    `aRefine の観点 ${refiner} が、セッションで繰り返し出た指示から出した提案です。取り入れないときは「Close as not planned」で閉じてください。同じ指示からは、もう提案しません。`,
+    `aRefine の観点 ${refiner} が、セッションで繰り返し出た指示から出した提案です。取り入れないときは、${reject}。同じ指示からは、もう提案しません。`,
   ].join("\n");
 }
 
@@ -319,7 +500,7 @@ function locate(record: ProposalRecord): { target: string; root: string } | { sk
   return { target: first.repo, root: first.root };
 }
 
-function leaks(body: string, target: string, known: string[], utterances: string[]): string | null {
+function leaks(body: string, where: string, target: string, known: string[], utterances: string[]): string | null {
   const [targetOwner] = target.split("/");
   const names = known
     .filter((repo) => repo !== target)
@@ -329,13 +510,13 @@ function leaks(body: string, target: string, known: string[], utterances: string
     });
   const found = [...new Set(names.filter((name) => body.includes(name)))];
   if (body.includes(homedir()) || /\/Users\/|\/home\/[^/\s]+\//.test(body)) {
-    return "本文に手元のパスが入っているので、";
+    return `${where}に手元のパスが入っているので、`;
   }
   if (found.length > 0) {
-    return `本文にほかのリポジトリの名前（${found.join("、")}）が入っているので、`;
+    return `${where}にほかのリポジトリの名前（${found.join("、")}）が入っているので、`;
   }
   if (utterances.some((text) => quotes(body, text))) {
-    return "本文に発話がそのまま入っているので、";
+    return `${where}に発話がそのまま入っているので、`;
   }
   return null;
 }

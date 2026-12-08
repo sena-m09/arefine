@@ -4,6 +4,7 @@ import { configFile, loadConfig } from "./config/config.ts";
 import { arefineHome, repoDir } from "./config/paths.ts";
 import { ghGitHub } from "./github/gh.ts";
 import { claudeLlm } from "./llm/claude.ts";
+import { Budget } from "./pipeline/budget.ts";
 import { collect } from "./pipeline/collect.ts";
 import type { CollectSummary } from "./pipeline/collect.ts";
 import { withLock } from "./pipeline/lock.ts";
@@ -24,8 +25,8 @@ const USAGE = `arefine - コーディングエージェントのセッション�
 
 コマンド:
   collect        セッションログの新しい分から人間の発話を取り出し、候補として保存する
-  run            collect のあと、候補から修正指示を拾い、有効な観点の提案をレポートにまとめ、publish を有効にしたリポジトリに issue として出す
-  publish        観点の提案のうち、まだ出していないものを、publish を有効にしたリポジトリに issue として出す。Draft PR にする提案は、まだ出さない
+  run            collect のあと、候補から修正指示を拾い、有効な観点の提案をレポートにまとめ、publish を有効にしたリポジトリに Draft PR か issue として出す
+  publish        観点の提案のうち、まだ出していないものを、publish を有効にしたリポジトリに Draft PR か issue として出す
   schedule       run を launchd から定期実行するための plist を書き出し、登録と解除の手順を表示する
   ack            いまいるリポジトリの提案を、すべて読んだことにする。セッションの開始時に知らせなくなる
 
@@ -101,7 +102,8 @@ function main(): void {
 
 function publishPending(): void {
   const errors = syncPublished(process.env, ghGitHub);
-  const outcomes = publish(process.env, ghGitHub, new Date(), repo === undefined ? {} : { repo });
+  const budget = new Budget(loadConfig(home).budget_usd);
+  const outcomes = publish(process.env, ghGitHub, { llm: claudeLlm, budget }, new Date(), repo === undefined ? {} : { repo });
   if (outcomes.length === 0 && errors.length === 0) {
     process.stdout.write("まだ出していない提案はありません。\n");
   }
@@ -159,7 +161,9 @@ function printPublished({ outcomes, errors }: PublishSummary): void {
   for (const outcome of outcomes) {
     switch (outcome.result) {
       case "created":
-        process.stdout.write(`${outcome.target} に issue を出しました: ${outcome.url}（${outcome.item.title}）\n`);
+        process.stdout.write(
+          `${outcome.target} に ${outcome.kind === "pr" ? "Draft PR" : "issue"} を出しました: ${outcome.url}（${outcome.item.title}）\n${outcome.note === null ? "" : `  ${outcome.note}\n`}`,
+        );
         break;
       case "skipped":
         process.stdout.write(`「${outcome.item.title}」は出しません。${outcome.reason}\n`);

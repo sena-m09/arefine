@@ -9,6 +9,7 @@ export type LlmRequest = {
   maxBudgetUsd: number;
   cwd?: string;
   tools?: string[];
+  allow?: string[];
 };
 
 export type LlmResult = { ok: true; output: unknown; costUsd: number } | { ok: false; error: string; costUsd: number };
@@ -27,6 +28,7 @@ const Envelope = z.object({
 
 export const claudeLlm: Llm = (request) => {
   const tools = request.tools ?? [];
+  const allow = request.allow ?? tools;
   // claude の --json-schema は $schema（draft 2020-12）があると受け付けない
   const { $schema: _draft, ...schema } = request.schema;
   const child = spawnSync(
@@ -50,7 +52,7 @@ export const claudeLlm: Llm = (request) => {
       String(request.maxBudgetUsd),
       "--tools",
       tools.join(","),
-      ...(tools.length > 0 ? ["--allowedTools", ...tools] : []),
+      ...(allow.length > 0 ? ["--allowedTools", ...allow] : []),
     ],
     {
       input: request.prompt,

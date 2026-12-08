@@ -106,7 +106,7 @@ export function run(env: NodeJS.ProcessEnv, options: RunOptions): RunSummary {
   const errors = active ? syncPublished(env, options.github) : [];
   const context = { llm: options.llm, budget, now: options.now, notify };
   const published = () => ({
-    outcomes: active ? publish(env, options.github, options.now, requested === undefined ? {} : { repo: requested }) : [],
+    outcomes: active ? publish(env, options.github, { llm: options.llm, budget }, options.now, requested === undefined ? {} : { repo: requested }) : [],
     errors,
   });
   const repos = targets
