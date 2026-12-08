@@ -62,6 +62,9 @@ function setup(options: { config?: string; costUsd?: number; judge?: string } = 
       return { ok: true, value: { number: issues.length, url: `https://github.com/${target}/issues/${issues.length}` } };
     },
     state: (_target, _account, { number }) => ({ ok: true, value: states.get(number) ?? "open" }),
+    remote: () => ({ ok: false, error: "PR は出さない" }),
+    findPullRequest: () => ({ ok: true, value: null }),
+    createPullRequest: () => ({ ok: false, error: "PR は出さない" }),
   };
   const llm: Llm = (request): LlmResult => {
     calls.push(request);
