@@ -58,8 +58,13 @@ export function stagedChange(dir: string, remote: Remote): GitHubResult<Change> 
     value: {
       files: names.value.split("\0").filter((name) => name !== ""),
       added: diff.value
-        .split("\n")
-        .filter((line) => line.startsWith("+") && !line.startsWith("+++"))
+        .split(/^diff --git /m)
+        .flatMap((section) => {
+          const lines = section.split("\n");
+          const hunk = lines.findIndex((line) => line.startsWith("@@"));
+          return hunk === -1 ? [] : lines.slice(hunk);
+        })
+        .filter((line) => line.startsWith("+"))
         .map((line) => line.slice(1))
         .join("\n"),
     },

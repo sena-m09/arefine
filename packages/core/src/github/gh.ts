@@ -24,6 +24,7 @@ export type GitHub = {
 const Numbers = z.array(z.object({ number: z.number() }));
 const Found = z.array(z.object({ number: z.number(), url: z.string() }));
 const User = z.object({ login: z.string(), id: z.number() });
+const Repo = z.object({ permissions: z.object({ push: z.boolean() }).optional() });
 const Labels = z.array(z.object({ name: z.string() }));
 const IssueState = z.object({ state: z.string(), stateReason: z.string().nullable().optional() });
 const PrState = z.object({ state: z.string() });
@@ -50,6 +51,13 @@ export const ghGitHub: GitHub = {
     const token = tokenOf(account);
     if (!token.ok) {
       return token;
+    }
+    const repo = json(gh(account, ["api", `repos/${target}`]), Repo);
+    if (!repo.ok) {
+      return repo;
+    }
+    if (repo.value.permissions?.push === false) {
+      return { ok: false, error: `アカウント ${account} には ${target} に push する権限がありません。publish.account に push できるアカウントを書いてください。` };
     }
     const user = json(gh(account, ["api", "user"]), User);
     if (!user.ok) {

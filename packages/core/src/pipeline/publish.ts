@@ -42,10 +42,10 @@ const EDIT_SYSTEM = `あなたは、改善の提案をリポジトリに取り�
 - 既にあるファイルを書き換えるときは、old_text にいまのファイルからそのまま写した部分を書き、new_text に置き換えたあとの文を書きます。old_text は、そのファイルの中にちょうど 1 回だけ出てくる長さにします
 - 新しいファイルを作るときは、old_text を空にし、new_text にファイルの中身をすべて書きます
 - そのファイルとリポジトリの既存の書き方（言語・見出し・番号の振り方）に合わせます
-提案がすでに取り入れられているときや、ファイルの中身が提案と食い違っていて取り入れられないときは、edits を空にして applied を false にし、reason に理由を書いてください。`;
+書き換えたら status を edited にします。提案がすでに取り入れられているときは、edits を空にして status を already にし、reason に理由を書いてください。ファイルの中身が提案と食い違っていて取り入れられないときは、edits を空にして status を conflict にし、reason に理由を書いてください。`;
 
 const EditOutput = z.object({
-  applied: z.boolean(),
+  status: z.enum(["edited", "already", "conflict"]),
   reason: z.string(),
   edits: z.array(z.object({ file: z.string(), old_text: z.string(), new_text: z.string() })),
 });
@@ -200,12 +200,12 @@ function pullRequest(item: PublishItem, place: Place, github: GitHub, editor: Ed
   if (found.value !== null) {
     return { item, result: "created", kind: "pr", target: place.target, note: null, ...found.value };
   }
-  if (editor.budget.exhausted) {
-    return { item, result: "waiting", reason: "LLM の予算を使い切ったので、次の実行で書き換えます。" };
-  }
   const remote = github.remote(place.target, place.account);
   if (!remote.ok) {
     return { item, result: "failed", error: remote.error };
+  }
+  if (editor.budget.exhausted) {
+    return { item, result: "waiting", reason: "LLM の予算を使い切ったので、次の実行で書き換えます。" };
   }
   const dir = join(repoDir(context.home, place.target), CLONE_DIR);
   const prepared = prepareClone(dir, remote.value, branch);
@@ -216,11 +216,14 @@ function pullRequest(item: PublishItem, place: Place, github: GitHub, editor: Ed
   if (!edited.ok) {
     return { item, result: "failed", error: edited.error };
   }
-  if (!edited.value.applied) {
-    return { item, result: "skipped", reason: `書き換えなかったので、出しません。${edited.value.reason}` };
+  if (edited.value.status === "already") {
+    return { item, result: "skipped", reason: `もう取り入れてあるので、出しません。${edited.value.reason}` };
   }
-  const fallback = (problem: string) =>
-    issue(item, place, github, proposalBody("issue", item.refiner, item.change, item.files), `${problem}PR でなく issue にしました。`);
+  const fallback = (problem: string, detail = "") =>
+    issue(item, place, github, proposalBody("issue", item.refiner, item.change, item.files), `${problem}PR でなく issue にしました。${detail}`);
+  if (edited.value.status === "conflict") {
+    return fallback("既定のブランチのファイルが提案と食い違っていて書き換えられなかったので、", edited.value.reason);
+  }
   const unapplied = applyEdits(dir, item.files, edited.value.edits);
   if (unapplied !== null) {
     return fallback(unapplied);
@@ -281,7 +284,7 @@ function applyEdits(dir: string, files: string[], edits: Edit[]): string | null 
   }
   const unsafe = [...new Set(edits.map((edit) => edit.file))].filter((file) => !writableInside(dir, file));
   if (unsafe.length > 0) {
-    return `書き換えるファイル（${unsafe.join("、")}）が aRefine 専用の clone の外を指しているので、`;
+    return `書き換える先（${unsafe.join("、")}）が aRefine 専用の clone の中のファイルではないので、`;
   }
   const contents = new Map<string, string>();
   for (const { file, old_text, new_text } of edits) {
@@ -307,7 +310,19 @@ function applyEdits(dir: string, files: string[], edits: Edit[]): string | null 
 
 function writableInside(dir: string, file: string): boolean {
   const path = join(dir, file);
-  return inside(dir, path) && !(existsSync(dirname(path)) && lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink());
+  return inside(dir, path) && entryKind(path) !== "other";
+}
+
+function entryKind(path: string): "missing" | "file" | "other" {
+  try {
+    const stat = lstatSync(path, { throwIfNoEntry: false });
+    if (stat === undefined) {
+      return "missing";
+    }
+    return stat.isFile() ? "file" : "other";
+  } catch {
+    return "other";
+  }
 }
 
 function readIfExists(path: string): string | null {
