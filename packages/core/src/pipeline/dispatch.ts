@@ -148,8 +148,8 @@ export function dispatchRepo(
     grouping.output,
   );
   const added = observations.flatMap(({ observation }) => {
-    const group = grouped.groupOf.get(observation.id) ?? null;
-    return group === null ? [] : [{ group, observation }];
+    const group = grouped.groupOf.get(observation.id);
+    return group === undefined ? [] : [{ group, observation }];
   });
   if (added.length === 0) {
     return {
@@ -192,7 +192,7 @@ export function dispatchRepo(
 
   const shown = grouped.registry.groups.filter((group) => due.has(group.id) || group.judged_at !== null);
   const shownIds = new Set(shown.map((group) => group.id));
-  const cwd = target.checkout ?? added.toReversed().find(({ observation }) => existsSync(observation.cwd))?.observation.cwd ?? null;
+  const cwd = target.checkout ?? added.toReversed().find(({ observation }) => existsSync(observation.cwd))?.observation.cwd;
   const result = llm({
     system: `${refiner.skill}\n\n${CONTRACT}`,
     prompt: [
@@ -209,7 +209,7 @@ export function dispatchRepo(
     ].join("\n"),
     schema: z.toJSONSchema(RefinerOutput),
     maxBudgetUsd: budget.limitUsd,
-    ...(cwd === null ? {} : { cwd, tools: READ_ONLY_TOOLS }),
+    ...(cwd === undefined ? {} : { cwd, tools: READ_ONLY_TOOLS }),
   });
   budget.charge(result.costUsd);
   const costUsd = grouping.costUsd + result.costUsd;
@@ -226,7 +226,7 @@ export function dispatchRepo(
     due: due.size,
     watch,
     proposals: judged.proposals,
-    workdir: cwd,
+    workdir: cwd ?? null,
     pending: pending + judged.registry.unassigned.length,
     costUsd,
     error: null,

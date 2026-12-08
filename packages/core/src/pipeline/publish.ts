@@ -56,14 +56,14 @@ export type PublishOutcome =
 
 export type PublishSummary = { outcomes: PublishOutcome[]; errors: string[] };
 
-export function planPublish(env: NodeJS.ProcessEnv, options: { repo?: string | null } = {}): PublishSection[] {
+export function planPublish(env: NodeJS.ProcessEnv, options: { repo?: string } = {}): PublishSection[] {
   const home = arefineHome(env);
   if (!existsSync(home)) {
     return [];
   }
   const repos = repoNames(home);
   const utterances = utteranceTexts(home);
-  return sourceDirs(home, options.repo ?? null)
+  return sourceDirs(home, options)
     .map(({ repo, dir }) => ({ repo, items: planDir(home, dir, repos, utterances) }))
     .filter((section) => section.items.length > 0);
 }
@@ -74,15 +74,15 @@ export function syncPublished(env: NodeJS.ProcessEnv, github: GitHub): string[] 
     return [];
   }
   const errors: string[] = [];
-  for (const { dir } of sourceDirs(home, null)) {
+  for (const { dir } of sourceDirs(home, {})) {
     for (const refiner of refinerNames(dir)) {
       const records = readPublished(dir, refiner);
       const updated = records.map((record) => {
         if (record.kind === "skipped" || record.state !== "open") {
           return record;
         }
-        const account = readRepoConfig(repoDir(home, record.target)).publish?.account ?? null;
-        if (account === null) {
+        const account = readRepoConfig(repoDir(home, record.target)).publish?.account;
+        if (account === undefined) {
           return record;
         }
         const state = github.state(record.target, account, { kind: record.kind, number: record.number });
@@ -100,7 +100,7 @@ export function syncPublished(env: NodeJS.ProcessEnv, github: GitHub): string[] 
   return errors;
 }
 
-export function publish(env: NodeJS.ProcessEnv, github: GitHub, now: Date, options: { repo?: string | null } = {}): PublishOutcome[] {
+export function publish(env: NodeJS.ProcessEnv, github: GitHub, now: Date, options: { repo?: string } = {}): PublishOutcome[] {
   const counts = new Map<string, GitHubResult<number>>();
   const outcomes: PublishOutcome[] = [];
   for (const item of planPublish(env, options).flatMap((section) => section.items)) {
@@ -154,11 +154,11 @@ function record(
     : { ...base, kind: item.kind, target: outcome.target, number: outcome.number, url: outcome.url, state: "open" };
 }
 
-function sourceDirs(home: string, requested: string | null): { repo: string; dir: string }[] {
+function sourceDirs(home: string, options: { repo?: string }): { repo: string; dir: string }[] {
   return [
     ...repoNames(home).map((repo) => ({ repo, dir: repoDir(home, repo) })),
-    ...(requested === null ? [{ repo: USER_LABEL, dir: userDir(home) }] : []),
-  ].filter(({ repo }) => requested === null || repo === requested);
+    ...(options.repo === undefined ? [{ repo: USER_LABEL, dir: userDir(home) }] : []),
+  ].filter(({ repo }) => options.repo === undefined || repo === options.repo);
 }
 
 function repoNames(home: string): string[] {
@@ -309,8 +309,8 @@ function locate(record: ProposalRecord): { target: string; root: string } | { sk
     const folder = existingFolder(dirname(absolute(workdir, file)));
     return { repo: resolveRepo(folder), root: repoRoot(folder) };
   });
-  const [first = null] = places;
-  if (first === null || first.repo === null || first.root === null || places.some((place) => place.repo === null)) {
+  const [first] = places;
+  if (first === undefined || first.repo === null || first.root === null || places.some((place) => place.repo === null)) {
     return { skip: "書き換えるファイルがどのリポジトリのものか分からないので、レポートにだけ残します。" };
   }
   if (places.some((place) => place.repo !== first.repo)) {
@@ -324,8 +324,8 @@ function leaks(body: string, target: string, known: string[], utterances: string
   const names = known
     .filter((repo) => repo !== target)
     .flatMap((repo) => {
-      const [owner = null, name = null] = repo.split("/");
-      return [repo, ...(name === null ? [] : [name]), ...(owner === null || owner === targetOwner ? [] : [owner])];
+      const [owner, name] = repo.split("/");
+      return [repo, ...(name === undefined ? [] : [name]), ...(owner === undefined || owner === targetOwner ? [] : [owner])];
     });
   const found = [...new Set(names.filter((name) => body.includes(name)))];
   if (body.includes(homedir()) || /\/Users\/|\/home\/[^/\s]+\//.test(body)) {
@@ -355,8 +355,8 @@ function quotes(body: string, utterance: string): boolean {
 function utteranceTexts(home: string): () => ReadonlyMap<string, string> {
   const cache: Map<string, string>[] = [];
   return () => {
-    const [cached = null] = cache;
-    if (cached !== null) {
+    const [cached] = cache;
+    if (cached !== undefined) {
       return cached;
     }
     const texts = new Map(

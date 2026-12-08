@@ -24,8 +24,8 @@ export const ghGitHub: GitHub = {
     const lists = (["issue", "pr"] as const).map((kind) =>
       json(gh(account, [kind, "list", "-R", target, "--label", LABEL, "--state", "open", "--json", "number", "--limit", "100"]), Numbers),
     );
-    const failed = lists.find((list) => !list.ok) ?? null;
-    if (failed !== null && !failed.ok) {
+    const failed = lists.find((list) => !list.ok);
+    if (failed !== undefined && !failed.ok) {
       return failed;
     }
     return { ok: true, value: lists.reduce((sum, list) => sum + (list.ok ? list.value.length : 0), 0) };

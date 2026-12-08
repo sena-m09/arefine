@@ -48,18 +48,18 @@ const { values, positionals } = parseArgs({
   strict: false,
 });
 
-const [command = null] = positionals;
-const repo = typeof values.repo === "string" ? values.repo : null;
+const [command] = positionals;
+const repo = typeof values.repo === "string" ? values.repo : undefined;
 const home = arefineHome(process.env);
 
 main();
 
 function main(): void {
-  if (values.help || command === null) {
+  if (values.help || command === undefined) {
     process.stdout.write(USAGE);
     return;
   }
-  if ((command === "run" || command === "ack" || command === "publish") && typeof values.repo === "boolean") {
+  if ((command === "run" || command === "ack" || command === "publish") && values.repo !== undefined && typeof values.repo !== "string") {
     process.stderr.write("--repo には owner/name の形でリポジトリを指定してください。\n");
     process.exitCode = 1;
     return;
@@ -72,14 +72,20 @@ function main(): void {
       guard(() =>
         exclusive(() =>
           printRun(
-            run(process.env, { llm: claudeLlm, github: ghGitHub, now: new Date(), onProgress: printProgress, repo }),
+            run(process.env, {
+              llm: claudeLlm,
+              github: ghGitHub,
+              now: new Date(),
+              onProgress: printProgress,
+              ...(repo === undefined ? {} : { repo }),
+            }),
             values.scheduled === true,
           ),
         ),
       );
       return;
     case "publish":
-      guard(() => (values["dry-run"] === true ? printPublish(planPublish(process.env, { repo })) : exclusive(publishPending)));
+      guard(() => (values["dry-run"] === true ? printPublish(planPublish(process.env, repo === undefined ? {} : { repo })) : exclusive(publishPending)));
       return;
     case "schedule":
       guard(() => printSchedule());
@@ -95,7 +101,7 @@ function main(): void {
 
 function publishPending(): void {
   const errors = syncPublished(process.env, ghGitHub);
-  const outcomes = publish(process.env, ghGitHub, new Date(), { repo });
+  const outcomes = publish(process.env, ghGitHub, new Date(), repo === undefined ? {} : { repo });
   if (outcomes.length === 0 && errors.length === 0) {
     process.stdout.write("まだ出していない提案はありません。\n");
   }

@@ -32,8 +32,8 @@ function setup() {
   const github: GitHub = {
     openCount: () => ({ ok: true, value: open.count }),
     createIssue: (target, account, issue) => {
-      const error = failures.shift() ?? null;
-      if (error !== null) {
+      const error = failures.shift();
+      if (error !== undefined) {
         return { ok: false, error };
       }
       issues.push({ target, account, ...issue });

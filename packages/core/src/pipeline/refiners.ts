@@ -48,7 +48,7 @@ export function enabledRefiners(config: Config, builtinDir: string = BUILTIN_REF
     .filter((refiner) => config.refiners[refiner.name]?.enabled ?? refiner.default_enabled)
     .map((refiner) => {
       const { enabled: _enabled, ...settings } = config.refiners[refiner.name] ?? {};
-      return { ...refiner, settings, judge: judgeSettings(refiner.name, settings, refiner.judge) };
+      return { ...refiner, settings, judge: { ...refiner.judge, ...judgeSettings(refiner.name, settings) } };
     });
   const missing = Object.entries(config.refiners)
     .filter(([name, settings]) => settings.enabled === true && !names.has(name))
@@ -56,13 +56,13 @@ export function enabledRefiners(config: Config, builtinDir: string = BUILTIN_REF
   return { refiners, missing };
 }
 
-function judgeSettings(name: string, settings: Record<string, unknown>, judge: Refiner["judge"]): Refiner["judge"] {
+function judgeSettings(name: string, settings: Record<string, unknown>): { threshold?: number; rejudge_after?: number } {
   const parsed = JudgeSettings.safeParse(settings);
   if (!parsed.success) {
     throw new Error(`観点 ${name} の threshold と rejudge_after は、1 以上の整数にしてください。`);
   }
   const { threshold, rejudge_after } = parsed.data;
-  return { ...judge, threshold: threshold ?? judge.threshold, rejudge_after: rejudge_after ?? judge.rejudge_after };
+  return { ...(threshold === undefined ? {} : { threshold }), ...(rejudge_after === undefined ? {} : { rejudge_after }) };
 }
 
 function listRefinerDirs(root: string): string[] {

@@ -7,13 +7,13 @@ import { describe, expect, onTestFinished, test } from "vitest";
 
 const cli = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
 
-function setup(config: string | null = null) {
+function setup(config?: string) {
   const root = mkdtempSync(join(tmpdir(), "arefine-schedule-"));
   onTestFinished(() => rmSync(root, { recursive: true, force: true }));
   const home = join(root, "arefine");
   mkdirSync(home);
   mkdirSync(join(root, "claude", "projects"), { recursive: true });
-  if (config !== null) {
+  if (config !== undefined) {
     writeFileSync(join(home, "config.yaml"), config);
   }
   const env = {

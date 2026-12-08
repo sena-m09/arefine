@@ -24,9 +24,7 @@
 - [G-007] どうしても要るときは、`// oxlint-disable-next-line typescript/consistent-type-assertions -- 理由`（`!` なら typescript/no-non-null-assertion）で理由を書いて1行だけ外す
 - [G-008] `let` は使わない。try/catch で値を決めるなら関数に切り出して return する。テストは beforeEach で共有変数を書き換えず、テストごとに setup 関数を呼ぶ
 - [G-009] 配列の変換は map・filter・flatMap で書き、ファイル書き込みのような副作用を伴う繰り返しだけ for...of を使う。添字の for・for...in・while・forEach は使わない
-- [G-019] `else if` は使わない。条件ごとに return して抜けるか、1 つの値で分けるなら switch を使う。トップレベルの分岐は関数に切り出してから return する
-- [G-020] 値としての `undefined` は使わない。`Map.get`・`find`・省略できる引数など undefined になりうる値は、受け取ったところで `?? null` を付けて null にし、`=== null` で比べる。型の中の `undefined` はよい
-- [G-010] `let`・ループ・`else if` の制限は tools/lint/local.ts のローカルルールで、`undefined` は oxlint の no-undefined で検出する。AI が書きがちで避けたい書き方を見つけたら、AGENTS.md に書くだけでなく lint のルールにできないかを先に考える
+- [G-010] `let` とループの制限は tools/lint/local.ts のローカルルールで検出する。AI が書きがちで避けたい書き方を見つけたら、AGENTS.md に書くだけでなく lint のルールにできないかを先に考える
 
 ## データの扱い
 - [G-011] 生のセッションログ、そこから取ったコード片をコミットしない

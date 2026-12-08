@@ -97,9 +97,9 @@ export function applyGrouping(
   const accepted = output.assignments
     .filter((assignment, i, all) => all.findIndex((other) => other.observation === assignment.observation) === i)
     .flatMap((assignment) => {
-      const observationId = idOfKey.get(assignment.observation) ?? null;
-      const groupId = groupIdOf.get(assignment.group) ?? null;
-      return observationId === null || groupId === null ? [] : [{ observationId, groupId }];
+      const observationId = idOfKey.get(assignment.observation);
+      const groupId = groupIdOf.get(assignment.group);
+      return observationId === undefined || groupId === undefined ? [] : [{ observationId, groupId }];
     });
   const groupOf = new Map(accepted.map(({ observationId, groupId }) => [observationId, groupId]));
   const groups = [...registry.groups, ...created.map(({ group }) => group)]
@@ -128,8 +128,8 @@ export function applyJudgments(
   const resolved = new Set(output.resolved);
   const groups = registry.groups
     .map((group) => {
-      const judgment = judgments.get(group.id) ?? null;
-      return judgment === null
+      const judgment = judgments.get(group.id);
+      return judgment === undefined
         ? group
         : {
             ...group,
@@ -147,8 +147,8 @@ export function applyJudgments(
   const byId = new Map(groups.map((group) => [group.id, group]));
   const proposals = output.proposals.map((proposal) => {
     const members = [...new Set(proposal.groups)].flatMap((id) => {
-      const group = byId.get(id) ?? null;
-      return group === null ? [] : [group];
+      const group = byId.get(id);
+      return group === undefined ? [] : [group];
     });
     const observed = members.flatMap((group) => group.observation_ids.flatMap((id) => observations.get(id) ?? []));
     return {
