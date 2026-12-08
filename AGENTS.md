@@ -2,17 +2,9 @@
 
 コーディングエージェントのセッションログなどから人間の指摘を拾い、改善提案を出すツール。
 コア（packages/core）と、付け外しできる観点＝refiner（refiners/）の2層で構成する。
-設計の詳細は docs/design.md を参照。
 
 ルールの頭の `[G-001]` は、ルールを番号で指すための ID。
 文面を直しても番号は変えず、消したルールの番号は使い回さない。ルールを足したら、いま使っている最大の番号の次を振る。
-
-## 構成
-- packages/core: arefine CLI。入力の収集・正規化・refiner の実行・レポート出力
-- packages/core/src/sources: 入力ソースごとのアダプタ（Claude Code・Codex）
-- refiners/: refiner。1ディレクトリ1 refiner（refiner.yaml・SKILL.md・scripts/）
-- plugin/: Claude Code・Codex 向けの配布物
-- tools/lint/: oxlint のローカルルール
 
 ## 設計上のルール
 - [G-001] コアは refiner の中身を知らない。refiner 固有の処理をコアに書かない
@@ -31,19 +23,13 @@
 - [G-012] テストのフィクスチャは、判定に要るフィールドだけを持つレコードを手で書き、packages/core/test/fixtures/ に置く。実際のログを削って使わない。`cwd` などのパスは `/home/user/example` のような架空のものにする
 
 ## 進め方
-- [G-013] 作業はマイルストーンごとの GitHub issue（docs/design.md の「開発ロードマップ」から辿れる）を起点にする。着手前に issue の「着手時に決めること」を確認し、決まっていなければ先に決める
+- [G-013] 作業はマイルストーンごとの GitHub issue を起点にする。着手前に issue の「着手時に決めること」を確認し、決まっていなければ先に決める
 - [G-014] issue ごとにブランチを切り、PR にする。main へ直接コミットしない
 - [G-015] PR を出す前に `bun run lint`・`bun run typecheck`・`bun run test` を通す。CI でも同じものが回る
 - [G-016] 実際のログでの確認は、`AREFINE_HOME` を作業用のフォルダに向けて行う。本物の `~/.arefine/` には書かない
-- [G-017] 方針を決めたり変えたりしたら、docs/design.md の該当セクションと「決めたこと」「未決事項」を同じ PR で更新する
+- [G-017] 方針を決めたり変えたりしたら、docs/adr/template.md を写して ADR を足し、同じ PR に入れる。ADR には決めたことと経緯の issue・PR の番号だけを書き、背景・比べた案・測定は issue と PR に書く
+- [G-019] ADR は書いたあとに直さない。方針を変えるときは新しい ADR を足し、古い ADR の状態欄に置き換え先のファイル名を書く
+- [G-020] 決まっていないことは issue にする。決まったら ADR を足して issue を閉じる
 
 ## 実行環境
-- パッケージ管理は bun、CLI の実行は Node 24 以上
 - [G-018] CLI はビルドせず、Node が .ts の型注釈を取り除いてそのまま実行する。enum や namespace など、型を消すだけでは動かない構文は使わない（tsconfig の erasableSyntaxOnly で検出する）
-- 手元で動かすときは `node packages/core/src/cli.ts --help`。`AREFINE_HOME` を作業用のフォルダに向けると、`~/.arefine/` を汚さずに `collect` を試せる
-
-## コマンド
-- 依存のインストール: `bun install`
-- テスト: `bun run test`（vitest）
-- lint: `bun run lint`（oxlint）
-- 型チェック: `bun run typecheck`（tsc。tools/lint のローカルルールも対象）
