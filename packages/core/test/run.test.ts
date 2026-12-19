@@ -1241,18 +1241,33 @@ describe("提案を issue として出す", () => {
     addObservations({ id: "obs_a", summary: "fetch を直接呼ばない" });
     refineNext((input) => ({ ...proposeForAdded(input), judgments: [{ group: "I-001", trackable: false, state: {} }], proposals: [] }));
     run();
-    const proposal = { at: "2026-11-06T00:30:00.000Z", title: "fetch を直接呼ばない決まりを書く" };
-    const pr = (option: number, number: number) => ({
-      kind: "pr",
-      at: "2026-11-06T01:00:00.000Z",
-      proposal: { ...proposal, option },
-      groups: ["I-001"],
-      target: "acme/widget",
-      number,
-      url: `https://github.com/acme/widget/pull/${number}`,
-      state: "open",
-    });
-    writeFileSync(join(repoDir, "refiners", "sample", "published.json"), JSON.stringify({ items: [pr(0, 1), pr(1, 2)] }));
+    writeFileSync(
+      join(repoDir, "refiners", "sample", "published.json"),
+      JSON.stringify({
+        items: [
+          {
+            kind: "pr",
+            at: "2026-11-06T01:00:00.000Z",
+            proposal: { at: "2026-11-06T00:30:00.000Z", title: "fetch を直接呼ばない決まりを書く", option: 0 },
+            groups: ["I-001"],
+            target: "acme/widget",
+            number: 1,
+            url: "https://github.com/acme/widget/pull/1",
+            state: "open",
+          },
+          {
+            kind: "pr",
+            at: "2026-11-06T01:00:00.000Z",
+            proposal: { at: "2026-11-06T00:30:00.000Z", title: "fetch を直接呼ばない決まりを書く", option: 1 },
+            groups: ["I-001"],
+            target: "acme/widget",
+            number: 2,
+            url: "https://github.com/acme/widget/pull/2",
+            state: "open",
+          },
+        ],
+      }),
+    );
     closeIssue(1, "rejected");
     closeIssue(2, second);
     addObservations({ id: "obs_b", summary: "fetch を直接呼ばない" });

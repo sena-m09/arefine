@@ -4,10 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, onTestFinished, test } from "vitest";
-import type { GitHub, PullRequest } from "../src/github/gh.ts";
+import type { GitHub, ItemState, PullRequest } from "../src/github/gh.ts";
 import type { Llm } from "../src/llm/claude.ts";
 import { Budget } from "../src/pipeline/budget.ts";
-import { planPublish, publish } from "../src/pipeline/publish.ts";
+import { planPublish, publish, syncPublished } from "../src/pipeline/publish.ts";
 
 const cli = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
 
@@ -43,6 +43,7 @@ function setup() {
   const pushable = { value: true };
   const open = { count: 0 };
   const failures: string[] = [];
+  const states = new Map<number, ItemState>();
   const github: GitHub = {
     openCount: () => ({ ok: true, value: open.count }),
     createIssue: (target, account, issue) => {
@@ -53,7 +54,7 @@ function setup() {
       issues.push({ target, account, ...issue });
       return { ok: true, value: { number: issues.length, url: `https://github.com/${target}/issues/${issues.length}` } };
     },
-    state: () => ({ ok: true, value: "open" }),
+    state: (_target, _account, { number }) => ({ ok: true, value: states.get(number) ?? "open" }),
     remote: (target, account) =>
       pushable.value
         ? { ok: true, value: { url: remoteUrl.value, env: identity } }
@@ -124,6 +125,8 @@ function setup() {
       open.count = count;
     },
     failNext: (error: string) => failures.push(error),
+    closeAs: (number: number, state: ItemState) => states.set(number, state),
+    sync: () => syncPublished(env, github),
     publish: (budgetUsd = 5) => publish(env, github, { llm, budget: new Budget(budgetUsd) }, new Date("2026-11-06T03:00:00.000Z")),
     arefine: (...args: string[]) => spawnSync(process.execPath, [cli, ...args], { encoding: "utf8", env }),
   };
@@ -408,6 +411,76 @@ describe("arefine publish", () => {
     expect(prs[0]?.body).toContain("見比べて片方をマージし、もう片方はマージせずに閉じてください。");
     expect(prs[0]?.head).not.toBe(prs[1]?.head);
     expect(issues).toEqual([]);
+  });
+
+  test("入れ方が 1 つの提案は、どの入れ方にも共通する説明と、その入れ方の説明の両方を載せた PR にする", () => {
+    const { workspace, writeConfig, writeProposals, prs, publish } = setup();
+    writeConfig("acme/workspace", "publish:\n  account: alice\n");
+    writeProposals({
+      title: "fetch を直接呼ばない決まりを書く",
+      change: "fetch を直接呼ぶ指示が 3 件",
+      files: [join(workspace, "AGENTS.md")],
+      delivery: "pr",
+      options: [{ label: "決まりとして書く", change: "AGENTS.md に決まりを書き足す", files: [join(workspace, "AGENTS.md")] }],
+    });
+
+    publish();
+
+    expect(prs.map(({ title }) => title)).toEqual(["fetch を直接呼ばない決まりを書く"]);
+    expect(prs[0]?.body).toContain("fetch を直接呼ぶ指示が 3 件\n\nAGENTS.md に決まりを書き足す");
+    expect(prs[0]?.body).toContain("取り入れないときは、マージせずに閉じてください。");
+  });
+
+  test("入れ方ごとの 2 つの PR は、開いたままの issue と PR の上限まで 2 件空いていなければどちらも出さず、2 件空けば両方出す", () => {
+    const { workspace, writeConfig, writeProposals, prs, setOpenCount, publish } = setup();
+    writeConfig("acme/workspace", "publish:\n  account: alice\n");
+    writeProposals({
+      title: "fetch を直接呼ばない決まりを書く",
+      change: "fetch を直接呼ぶ指示が 3 件",
+      files: [join(workspace, "AGENTS.md")],
+      delivery: "pr",
+      options: [
+        { label: "決まりとして書く", change: "AGENTS.md に決まりを書き足す", files: [join(workspace, "AGENTS.md")] },
+        { label: "例を添えて書く", change: "AGENTS.md に例を添えて書き足す", files: [join(workspace, "AGENTS.md")] },
+      ],
+    });
+    setOpenCount(9);
+
+    expect(publish().map(({ result }) => result)).toEqual(["waiting", "waiting"]);
+    expect(prs).toEqual([]);
+
+    setOpenCount(8);
+    publish();
+
+    expect(prs.map(({ title }) => title)).toEqual([
+      "fetch を直接呼ばない決まりを書く（案 1：決まりとして書く）",
+      "fetch を直接呼ばない決まりを書く（案 2：例を添えて書く）",
+    ]);
+  });
+
+  test("入れ方ごとの PR の片方がマージされたら、まだ出していないもう片方の入れ方は出さない", () => {
+    const { workspace, writeConfig, writeProposals, prs, closeAs, sync, publish } = setup();
+    writeConfig("acme/workspace", "publish:\n  account: alice\n");
+    writeProposals({
+      title: "fetch を直接呼ばない決まりを書く",
+      change: "fetch を直接呼ぶ指示が 3 件",
+      files: [join(workspace, "AGENTS.md")],
+      delivery: "pr",
+      options: [
+        { label: "決まりとして書く", change: "AGENTS.md に決まりを書き足す", files: [join(workspace, "AGENTS.md")] },
+        { label: "例を添えて書く", change: "AGENTS.md に例を添えて書き足す", files: [join(workspace, "AGENTS.md")] },
+      ],
+    });
+    expect(publish(0.1).map(({ result }) => result)).toEqual(["created", "waiting"]);
+    closeAs(1, "adopted");
+    sync();
+
+    const outcomes = publish();
+
+    expect(outcomes.map((outcome) => (outcome.result === "skipped" ? outcome.reason : outcome.result))).toEqual([
+      "もう一方の入れ方の PR がマージされたので、出しません。",
+    ]);
+    expect(prs.map(({ title }) => title)).toEqual(["fetch を直接呼ばない決まりを書く（案 1：決まりとして書く）"]);
   });
 
   test("入れ方が 3 つ以上の提案は、すべての入れ方を並べた 1 つの issue として出す", () => {

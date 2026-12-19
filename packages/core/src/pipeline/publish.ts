@@ -58,6 +58,7 @@ export type PublishItem = {
   groups: string[];
   kind: Delivery;
   draft: boolean;
+  pair: string | null;
   target: string | null;
   account: string | null;
   files: string[];
@@ -130,9 +131,13 @@ export function publish(
   const home = arefineHome(env);
   const context = { home, known: existsSync(home) ? repoNames(home) : [] };
   const counts = new Map<string, GitHubResult<number>>();
+  const started = new Set<string>();
   const outcomes: PublishOutcome[] = [];
   for (const item of planPublish(env, options).flatMap((section) => section.items)) {
-    const outcome = publishItem(item, github, editor, context, counts);
+    const outcome = publishItem(item, github, editor, context, counts, item.pair !== null && !started.has(item.pair) ? 2 : 1);
+    if (outcome.result === "created" && item.pair !== null) {
+      started.add(item.pair);
+    }
     if (outcome.result === "created" || outcome.result === "skipped") {
       writePublished(item.dir, item.refiner, [...readPublished(item.dir, item.refiner), record(item, outcome, now)]);
     }
@@ -150,6 +155,7 @@ function publishItem(
   editor: Editor,
   context: Context,
   counts: Map<string, GitHubResult<number>>,
+  slots: number,
 ): PublishOutcome {
   if (item.skip !== null) {
     return item.retry ? { item, result: "waiting", reason: item.skip } : { item, result: "skipped", reason: item.skip };
@@ -163,11 +169,14 @@ function publishItem(
   if (!count.ok) {
     return { item, result: "failed", error: count.error };
   }
-  if (count.value >= OPEN_LIMIT) {
+  if (count.value + slots > OPEN_LIMIT) {
     return {
       item,
       result: "waiting",
-      reason: `${place.target} に aRefine が出して開いたままの issue と PR が ${OPEN_LIMIT} 件あるので、閉じられてから出します。`,
+      reason:
+        slots === 1
+          ? `${place.target} に aRefine が出して開いたままの issue と PR が ${OPEN_LIMIT} 件あるので、閉じられてから出します。`
+          : `${place.target} に aRefine が出して開いたままの issue と PR が ${count.value} 件あり、入れ方ごとの 2 つの PR を出すと ${OPEN_LIMIT} 件を超えるので、閉じられてから出します。`,
     };
   }
   const outcome = item.kind === "pr" ? pullRequest(item, place, github, editor, context) : issue(item, place, github, item.body, null);
@@ -388,23 +397,22 @@ function planDir(home: string, dir: string, known: string[], utterances: () => R
       };
       const issuedBy = (unit: Unit) =>
         published.flatMap((record) => (record.kind === "skipped" || sameSource(record.proposal, unit.key) ? [] : record.groups));
+      const siblingsOf = (unit: Unit) =>
+        published.filter((record) => sameSource(record.proposal, unit.key) && record.proposal.option !== unit.key.option);
       const pending = readProposals(dir, refiner)
         .flatMap(units)
         .filter((unit) => !published.some((record) => sameProposal(record, unit.key)));
       return pending
         .reduce<{ items: PublishItem[]; claimed: { key: ProposalKey; groups: string[] }[] }>(
           (acc, unit) => {
-            const planned = planItem(home, dir, refiner, unit, known, groupTexts);
+            const siblings = siblingsOf(unit);
+            const planned = {
+              ...planItem(home, dir, refiner, unit, known, groupTexts),
+              pair: unit.option !== null && siblings.length === 0 ? JSON.stringify([unit.key.at, unit.key.title]) : null,
+            };
             const claimedByOthers = acc.claimed.filter((claim) => !sameSource(claim.key, unit.key)).flatMap((claim) => claim.groups);
-            const issued = issuedBy(unit);
-            const item =
-              planned.skip !== null
-                ? planned
-                : unit.proposal.groups.some((group) => issued.includes(group))
-                  ? { ...planned, skip: "同じまとまりから出した issue か PR があるので、出しません。", retry: false }
-                  : unit.proposal.groups.some((group) => claimedByOthers.includes(group))
-                    ? { ...planned, skip: "同じまとまりから出す別の提案が先にあるので、そちらを出してから決めます。", retry: true }
-                    : planned;
+            const held = planned.skip === null ? holdBack(unit, siblings, issuedBy(unit), claimedByOthers) : null;
+            const item = held === null ? planned : { ...planned, ...held };
             return {
               items: [...acc.items, item],
               claimed: item.skip === null ? [...acc.claimed, { key: unit.key, groups: unit.proposal.groups }] : acc.claimed,
@@ -414,6 +422,24 @@ function planDir(home: string, dir: string, known: string[], utterances: () => R
         )
         .items;
     });
+}
+
+function holdBack(
+  unit: Unit,
+  siblings: PublishedRecord[],
+  issued: string[],
+  claimed: string[],
+): { skip: string; retry: boolean } | null {
+  if (siblings.some((record) => record.kind !== "skipped" && record.state === "adopted")) {
+    return { skip: "もう一方の入れ方の PR がマージされたので、出しません。", retry: false };
+  }
+  if (unit.proposal.groups.some((group) => issued.includes(group))) {
+    return { skip: "同じまとまりから出した issue か PR があるので、出しません。", retry: false };
+  }
+  if (unit.proposal.groups.some((group) => claimed.includes(group))) {
+    return { skip: "同じまとまりから出す別の提案が先にあるので、そちらを出してから決めます。", retry: true };
+  }
+  return null;
 }
 
 function planItem(
@@ -439,6 +465,7 @@ function planItem(
     groups: proposal.groups,
     kind: proposal.delivery,
     draft: false,
+    pair: null,
     target: null,
     account: null,
     files: proposed,
