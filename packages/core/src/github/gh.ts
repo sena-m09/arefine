@@ -10,7 +10,7 @@ export type GitHubResult<T> = { ok: true; value: T } | { ok: false; error: strin
 
 export type Created = { number: number; url: string };
 export type Remote = { url: string; env: Record<string, string> };
-export type PullRequest = { title: string; body: string; head: string; base: string };
+export type PullRequest = { title: string; body: string; head: string; base: string; draft: boolean };
 
 export type GitHub = {
   openCount: (target: string, account: string) => GitHubResult<number>;
@@ -88,7 +88,7 @@ export const ghGitHub: GitHub = {
     const found = json(gh(account, ["pr", "list", "-R", target, "--head", head, "--state", "open", "--json", "number,url"]), Found);
     return found.ok ? { ok: true, value: found.value[0] ?? null } : found;
   },
-  createPullRequest: (target, account, { title, body, head, base }) => {
+  createPullRequest: (target, account, { title, body, head, base, draft }) => {
     const label = ensureLabel(target, account);
     if (!label.ok) {
       return label;
@@ -96,7 +96,7 @@ export const ghGitHub: GitHub = {
     return createdFrom(
       gh(
         account,
-        ["pr", "create", "-R", target, "--base", base, "--head", head, "--title", title, "--body-file", "-", "--label", LABEL],
+        ["pr", "create", "-R", target, "--base", base, "--head", head, "--title", title, "--body-file", "-", "--label", LABEL, ...(draft ? ["--draft"] : [])],
         body,
       ),
       "pull",

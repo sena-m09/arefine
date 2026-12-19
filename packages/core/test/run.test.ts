@@ -213,7 +213,7 @@ type RefinerInput = { groups: z.infer<typeof RefinerGroup>[]; observations: z.in
 type RefinerReply = {
   judgments: { group: string; trackable: boolean; state: Record<string, unknown> }[];
   resolved: string[];
-  proposals: { title: string; groups: string[]; change: string; files: string[]; delivery: "pr" | "issue"; loosens_approval: boolean }[];
+  proposals: { title: string; groups: string[]; change: string; options: { label: string; change: string; files: string[] }[]; loosens_approval: boolean }[];
 };
 type Refine = (input: RefinerInput) => RefinerReply;
 
@@ -272,9 +272,8 @@ function proposeForAdded({ groups }: RefinerInput): RefinerReply {
       {
         title: "fetch を lint で止める",
         groups: groups.filter((group) => group.added > 0).map((group) => group.id),
-        change: "no-restricted-globals で止める",
-        files: ["/home/user/example/.oxlintrc.json"],
-        delivery: "pr",
+        change: "fetch を直接呼ぶ指示が 3 件",
+        options: [{ label: "no-restricted-globals", change: "no-restricted-globals で止める", files: ["/home/user/example/.oxlintrc.json"] }],
         loosens_approval: false,
       },
     ],
@@ -799,12 +798,13 @@ describe("arefine run", () => {
       {
         at: RUN_AT,
         title: "fetch を lint で止める",
-        change: "no-restricted-globals で止める",
+        change: "fetch を直接呼ぶ指示が 3 件",
         groups: ["I-001"],
         files: ["/home/user/example/.oxlintrc.json"],
         delivery: "pr",
         risky: true,
         loosens_approval: false,
+        options: [{ label: "no-restricted-globals", change: "no-restricted-globals で止める", files: ["/home/user/example/.oxlintrc.json"] }],
         workdir: checkout,
       },
     ]);
@@ -1164,7 +1164,7 @@ describe("ユーザー単位の設定への提案", () => {
 });
 
 describe("提案を issue として出す", () => {
-  test("publish を有効にしたリポジトリでは、レポートを書いたあとに、issue にする提案をそのリポジトリに issue として出す", () => {
+  test("publish を有効にしたリポジトリでは、レポートを書いたあとに、入れ方が 3 つある提案をそのリポジトリに issue として出す", () => {
     const { home, repoDir, addCandidates, refineNext, issues, reports, run } = setup();
     const checkout = join(home, "..", "widget");
     execFileSync("git", ["init", "-q", checkout]);
@@ -1174,7 +1174,17 @@ describe("提案を issue として出す", () => {
     refineNext((input) => ({
       ...proposeForAdded(input),
       proposals: [
-        { title: "fetch を直接呼ばない決まりを書く", groups: ["I-001"], change: "AGENTS.md に書き足す", files: [join(checkout, "AGENTS.md")], delivery: "issue", loosens_approval: false },
+        {
+          title: "fetch を直接呼ばない決まりを書く",
+          groups: ["I-001"],
+          change: "fetch を直接呼ぶ指示が 1 件",
+          options: [
+            { label: "AGENTS.md", change: "AGENTS.md に書き足す", files: [join(checkout, "AGENTS.md")] },
+            { label: "CLAUDE.md", change: "CLAUDE.md に書き足す", files: [join(checkout, "CLAUDE.md")] },
+            { label: "rule", change: "rule を足す", files: [join(checkout, ".claude/rules/fetch.md")] },
+          ],
+          loosens_approval: false,
+        },
       ],
     }));
 
@@ -1198,12 +1208,68 @@ describe("提案を issue として出す", () => {
       ...proposeForAdded(input),
       judgments: [{ group: "I-001", trackable: false, state: {} }],
       proposals: [
-        { title: "fetch を直接呼ばない決まりを書く", groups: ["I-001"], change: "AGENTS.md に書き足す", files: [join(checkout, "AGENTS.md")], delivery: "issue", loosens_approval: false },
+        {
+          title: "fetch を直接呼ばない決まりを書く",
+          groups: ["I-001"],
+          change: "fetch を直接呼ぶ指示が 1 件",
+          options: [
+            { label: "AGENTS.md", change: "AGENTS.md に書き足す", files: [join(checkout, "AGENTS.md")] },
+            { label: "CLAUDE.md", change: "CLAUDE.md に書き足す", files: [join(checkout, "CLAUDE.md")] },
+            { label: "rule", change: "rule を足す", files: [join(checkout, ".claude/rules/fetch.md")] },
+          ],
+          loosens_approval: false,
+        },
       ],
     }));
     run();
     expect(issues).toHaveLength(1);
     closeIssue(1, state);
+    addObservations({ id: "obs_b", summary: "fetch を直接呼ばない" });
+
+    run();
+
+    expect(refinerInputs()).toHaveLength(judged);
+  });
+
+  test.each([
+    ["入れ方ごとに出した 2 つの PR を、どちらもマージせずに閉じたまとまりは、指示が増えても判定し直さない", "rejected", 1],
+    ["入れ方ごとに出した 2 つの PR の片方だけを閉じたまとまりは、指示が増えれば判定し直す", "open", 2],
+    ["入れ方ごとに出した 2 つの PR の片方をマージしたまとまりは、指示が増えれば判定し直す", "adopted", 2],
+  ] as const)("%s", (_, second, judged) => {
+    const { repoDir, addObservations, refineNext, refinerInputs, closeIssue, run } = setup({ judge: "judge:\n  rejudge_after: 1\n" });
+    writeFileSync(join(repoDir, "config.yaml"), "publish:\n  account: alice\n");
+    addObservations({ id: "obs_a", summary: "fetch を直接呼ばない" });
+    refineNext((input) => ({ ...proposeForAdded(input), judgments: [{ group: "I-001", trackable: false, state: {} }], proposals: [] }));
+    run();
+    writeFileSync(
+      join(repoDir, "refiners", "sample", "published.json"),
+      JSON.stringify({
+        items: [
+          {
+            kind: "pr",
+            at: "2026-11-06T01:00:00.000Z",
+            proposal: { at: "2026-11-06T00:30:00.000Z", title: "fetch を直接呼ばない決まりを書く", option: 0 },
+            groups: ["I-001"],
+            target: "acme/widget",
+            number: 1,
+            url: "https://github.com/acme/widget/pull/1",
+            state: "open",
+          },
+          {
+            kind: "pr",
+            at: "2026-11-06T01:00:00.000Z",
+            proposal: { at: "2026-11-06T00:30:00.000Z", title: "fetch を直接呼ばない決まりを書く", option: 1 },
+            groups: ["I-001"],
+            target: "acme/widget",
+            number: 2,
+            url: "https://github.com/acme/widget/pull/2",
+            state: "open",
+          },
+        ],
+      }),
+    );
+    closeIssue(1, "rejected");
+    closeIssue(2, second);
     addObservations({ id: "obs_b", summary: "fetch を直接呼ばない" });
 
     run();

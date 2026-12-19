@@ -6,7 +6,7 @@ import { parseJson, readNewLineEntries } from "./jsonl.ts";
 import { Observation, observationsFile, readObservations } from "./observation.ts";
 import { readProgress, writeProgress } from "./progress.ts";
 import { rejectedGroups } from "./published.ts";
-import { Delivery } from "./proposals.ts";
+import { ProposalOption } from "./proposals.ts";
 import type { Refiner } from "./refiners.ts";
 import { requestGrouping } from "./group.ts";
 import { EMPTY_REGISTRY, applyGrouping, applyJudgments, readRegistry, registryStats } from "./registry.ts";
@@ -32,7 +32,7 @@ id（I-001 など）、指示の中身の 1 文（summary）、これまでの�
 返すもの：
 - judgments：今回判定したまとまり。group はまとまりの id です。state には、この観点が次の判定で使う記録を入れます。aRefine は state の中身を読まずに保存し、次の実行でそのまま渡します。trackable は、提案が取り入れられたかを次の判定で確かめられるなら true にします
 - resolved：前に判定したまとまりのうち、提案が取り入れられたと確かめられたものの id
-- proposals：提案。title は提案を一言で表す見出し、groups は根拠にしたまとまりの id、change は Markdown で書いた変更案で、そのまま人が読むレポートに載ります。files は、提案どおりに直すと書き換えたり新しく作ったりするファイルの絶対パスです。作業フォルダの外のファイル（ユーザー単位の設定など）も書きます。delivery は、提案を出す形です。ファイルを書き換えれば済む提案は pr、入れ方を人が決める必要がある提案は issue にします。loosens_approval は、提案どおりに直すと、AI が人の承認や確認を待たずに進める範囲が広がるなら true にします（確認なしで PR を作ってよいと書く、確認を求める決まりを消す、など）
+- proposals：提案。title は提案を一言で表す見出し、groups は根拠にしたまとまりの id、change は Markdown で書いた、どの入れ方にも共通する説明です。options は入れ方で、1 つに決まるなら 1 つ、人が選ぶ必要があるなら候補をすべて並べます。options の label は入れ方を一言で表す名前、change はその入れ方の Markdown の説明、files はその入れ方で書き換えたり新しく作ったりするファイルの絶対パスです。作業フォルダの外のファイル（ユーザー単位の設定など）も書きます。change と options の change は、つなげてそのまま人が読むレポートに載ります。入れ方が 1 つか 2 つなら入れ方ごとに PR を、3 つ以上なら 1 つの issue を出します。loosens_approval は、提案どおりに直すと、AI が人の承認や確認を待たずに進める範囲が広がるなら true にします（確認なしで PR を作ってよいと書く、確認を求める決まりを消す、など）
 提案することがなければ proposals は空にします。`;
 
 const RefinerOutput = z.object({
@@ -49,8 +49,7 @@ const RefinerOutput = z.object({
       title: z.string().min(1),
       groups: z.array(z.string()),
       change: z.string().min(1),
-      files: z.array(z.string()),
-      delivery: Delivery,
+      options: z.array(ProposalOption).min(1),
       loosens_approval: z.boolean(),
     }),
   ),

@@ -4,7 +4,8 @@ import { z } from "zod";
 import { parseJson } from "./jsonl.ts";
 import { writeJsonAtomic } from "./progress.ts";
 
-const ProposalKey = z.object({ at: z.string(), title: z.string() });
+const ProposalKey = z.object({ at: z.string(), title: z.string(), option: z.number().int().nullable().default(null) });
+export type ProposalKey = z.infer<typeof ProposalKey>;
 
 const PublishedRecord = z.discriminatedUnion("kind", [
   z.object({
@@ -52,11 +53,15 @@ export function writePublished(dir: string, refinerName: string, items: Publishe
 }
 
 export function rejectedGroups(dir: string, refinerName: string): Set<string> {
+  const records = readPublished(dir, refinerName).flatMap((record) => (record.kind === "skipped" ? [] : [record]));
+  const byProposal = Map.groupBy(records, (record) => JSON.stringify([record.proposal.at, record.proposal.title]));
   return new Set(
-    readPublished(dir, refinerName).flatMap((record) => (record.kind !== "skipped" && record.state === "rejected" ? record.groups : [])),
+    [...byProposal.values()]
+      .filter((siblings) => siblings.every((record) => record.state === "rejected"))
+      .flatMap((siblings) => siblings.flatMap((record) => record.groups)),
   );
 }
 
-export function sameProposal(record: PublishedRecord, proposal: { at: string; title: string }): boolean {
-  return record.proposal.at === proposal.at && record.proposal.title === proposal.title;
+export function sameProposal(record: PublishedRecord, proposal: ProposalKey): boolean {
+  return record.proposal.at === proposal.at && record.proposal.title === proposal.title && record.proposal.option === proposal.option;
 }

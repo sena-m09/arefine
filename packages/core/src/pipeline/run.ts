@@ -14,7 +14,7 @@ import { observationsFile } from "./observation.ts";
 import type { NormalizeResult } from "./normalize.ts";
 import { BUILTIN_REFINERS_DIR, enabledRefiners } from "./refiners.ts";
 import type { MissingRefiner, Refiner } from "./refiners.ts";
-import { appendProposals } from "./proposals.ts";
+import { appendProposals, deliveryOf } from "./proposals.ts";
 import { publish, syncPublished } from "./publish.ts";
 import type { PublishSummary } from "./publish.ts";
 import { writeRegistry } from "./registry.ts";
@@ -156,10 +156,11 @@ function processDir(context: Context, dir: string, repo: string, target: Dispatc
         title: proposal.title,
         change: proposal.change,
         groups: proposal.groups.map((group) => group.id),
-        files: proposal.files,
-        delivery: proposal.delivery,
+        files: [...new Set(proposal.options.flatMap((option) => option.files))],
+        delivery: deliveryOf(proposal.options),
         risky: proposal.risky,
         loosens_approval: proposal.loosensApproval,
+        options: proposal.options,
         workdir: result.workdir,
       })),
     );
