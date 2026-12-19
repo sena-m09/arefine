@@ -824,6 +824,19 @@ describe("arefine run", () => {
     ).toEqual([{ cwd: checkout, line: checkout }]);
   });
 
+  test("リポジトリごとの config.yaml に propose_to を書くと、観点にはそのフォルダを提案の置き場として伝える", () => {
+    const { home, repoDir, addCandidates, calls, run } = setup();
+    const checkout = join(home, "..", "acme-workspace");
+    const plugin = join(checkout, "repos", "personal-plugin");
+    mkdirSync(plugin, { recursive: true });
+    addCandidates("fetch を直接呼ばないで");
+    writeFileSync(join(repoDir, "config.yaml"), `checkout: ${checkout}\npropose_to: ${plugin}\n`);
+
+    run();
+
+    expect(calls.flatMap((call) => /提案の置き場: (.*)/.exec(call.prompt)?.[1] ?? [])).toEqual([plugin]);
+  });
+
   test("リポジトリごとの config.yaml の checkout のフォルダがなければ、どの項目かを示して止める", () => {
     const { repoDir, addCandidates, calls, run } = setup();
     addCandidates("fetch を直接呼ばないで");

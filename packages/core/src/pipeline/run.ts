@@ -71,6 +71,7 @@ export function run(env: NodeJS.ProcessEnv, options: RunOptions): RunSummary {
     return {
       ...target,
       checkout: repoConfig.checkout,
+      proposeTo: repoConfig.propose_to,
       ...enabledRefiners(withRepoConfig(config, repoConfig), options.builtinRefinersDir ?? BUILTIN_REFINERS_DIR),
     };
   });
@@ -79,6 +80,7 @@ export function run(env: NodeJS.ProcessEnv, options: RunOptions): RunSummary {
   const user = {
     dir: userDir(home),
     checkout: userConfig.checkout,
+    proposeTo: userConfig.propose_to,
     ...enabledRefiners(withRepoConfig({ ...config, refiners: settingsOnly }, userConfig), options.builtinRefinersDir ?? BUILTIN_REFINERS_DIR),
   };
   const enabled = [...targets, user];
@@ -111,14 +113,20 @@ export function run(env: NodeJS.ProcessEnv, options: RunOptions): RunSummary {
   });
   const repos = targets
     .filter((target) => target.refiners.length > 0)
-    .map(({ dir, repo, checkout, refiners }) =>
-      processDir(context, dir, repo, { label: `リポジトリ ${repo}`, checkout, accepts: (observation) => observation.scope !== "user" }, refiners),
+    .map(({ dir, repo, checkout, proposeTo, refiners }) =>
+      processDir(
+        context,
+        dir,
+        repo,
+        { label: `リポジトリ ${repo}`, checkout, proposeTo, accepts: (observation) => observation.scope !== "user" },
+        refiners,
+      ),
     );
   if (requested !== undefined || user.refiners.length === 0) {
     return summary(repos, published());
   }
   gatherUserObservations(home);
-  const userRun = processDir(context, user.dir, USER_LABEL, { label: USER_LABEL, checkout: user.checkout, accepts: () => true }, user.refiners);
+  const userRun = processDir(context, user.dir, USER_LABEL, { label: USER_LABEL, checkout: user.checkout, proposeTo: user.proposeTo, accepts: () => true }, user.refiners);
   const unknownRun = {
     repo: UNKNOWN_LABEL,
     normalize: normalizeRepo(join(home, UNKNOWN_REPO_DIR), null, options.llm, budget, (done, total) =>

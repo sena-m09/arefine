@@ -59,6 +59,7 @@ export type PublishItem = {
   kind: Delivery;
   draft: boolean;
   pair: string | null;
+  allowRepoNames: boolean;
   target: string | null;
   account: string | null;
   files: string[];
@@ -237,7 +238,7 @@ function pullRequest(item: PublishItem, place: Place, github: GitHub, editor: Ed
   if (change.value.files.length === 0) {
     return { item, result: "skipped", reason: "書き換えても差分が出なかったので、出しません。" };
   }
-  const leaked = leaks(change.value.added, "書き換えた中身", place.target, context.known, item.utterances);
+  const leaked = leaks(change.value.added, "書き換えた中身", place.target, item.allowRepoNames ? [] : context.known, item.utterances);
   if (leaked !== null) {
     return fallback(leaked);
   }
@@ -466,6 +467,7 @@ function planItem(
     kind: proposal.delivery,
     draft: false,
     pair: null,
+    allowRepoNames: false,
     target: null,
     account: null,
     files: proposed,
@@ -483,11 +485,12 @@ function planItem(
   const files = proposed.map((file) => relative(root, realFile(absolute(proposal.workdir ?? root, file))));
   const body = proposalBody("issue", refiner, change, files, false);
   const utterances = groupTexts(proposal.groups);
-  const leaked = leaks(`${title}\n${body}`, "本文", target, known, utterances);
+  const publish = readRepoConfig(repoDir(home, target)).publish;
+  const allowRepoNames = publish?.allow_repo_names ?? false;
+  const leaked = leaks(`${title}\n${body}`, "本文", target, allowRepoNames ? [] : known, utterances);
   if (leaked !== null) {
     return { ...base, target, files, body, skip: `${leaked}レポートにだけ残します。` };
   }
-  const publish = readRepoConfig(repoDir(home, target)).publish;
   if (publish === null) {
     return {
       ...base,
@@ -502,6 +505,7 @@ function planItem(
   return {
     ...base,
     draft,
+    allowRepoNames,
     target,
     account: publish.account,
     files,
