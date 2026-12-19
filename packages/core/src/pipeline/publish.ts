@@ -11,10 +11,10 @@ import type { Llm } from "../llm/claude.ts";
 import type { Budget } from "./budget.ts";
 import { parseJson } from "./jsonl.ts";
 import { readObservations } from "./observation.ts";
-import { proposalsFile, readProposals } from "./proposals.ts";
-import type { Delivery, ProposalRecord } from "./proposals.ts";
+import { optionsText, proposalsFile, readProposals } from "./proposals.ts";
+import type { Delivery, ProposalOption, ProposalRecord } from "./proposals.ts";
 import { readPublished, sameProposal, writePublished } from "./published.ts";
-import type { PublishedRecord } from "./published.ts";
+import type { ProposalKey, PublishedRecord } from "./published.ts";
 import { readRegistry } from "./registry.ts";
 import { repoRoot, resolveRepo } from "./repo.ts";
 import { USER_LABEL, userDir } from "./user.ts";
@@ -25,14 +25,6 @@ const SHORTEST_UTTERANCE = 12;
 const MIN_NON_ASCII_IN_QUOTE = 5;
 
 const CLONE_DIR = "clone";
-
-const ISSUE_ONLY_FILES = [
-  /(^|\/)\.?claude\/settings(\.local)?\.json$/,
-  /(^|\/)\.?claude\/hooks\//,
-  /(^|\/)\.github\//,
-  /(^|\/)\.husky\//,
-  /(^|\/)lefthook\.ya?ml$/,
-];
 
 const EDIT_TOOLS = ["Read", "Glob", "Grep"];
 
@@ -58,13 +50,14 @@ export type Editor = { llm: Llm; budget: Budget };
 export type PublishItem = {
   dir: string;
   refiner: string;
-  proposal: { at: string; title: string };
+  proposal: ProposalKey;
   title: string;
   change: string;
   body: string;
   utterances: string[];
   groups: string[];
   kind: Delivery;
+  draft: boolean;
   target: string | null;
   account: string | null;
   files: string[];
@@ -220,7 +213,7 @@ function pullRequest(item: PublishItem, place: Place, github: GitHub, editor: Ed
     return { item, result: "skipped", reason: `もう取り入れてあるので、出しません。${edited.value.reason}` };
   }
   const fallback = (problem: string, detail = "") =>
-    issue(item, place, github, proposalBody("issue", item.refiner, item.change, item.files), `${problem}PR でなく issue にしました。${detail}`);
+    issue(item, place, github, proposalBody("issue", item.refiner, item.change, item.files, false), `${problem}PR でなく issue にしました。${detail}`);
   if (edited.value.status === "conflict") {
     return fallback("既定のブランチのファイルが提案と食い違っていて書き換えられなかったので、", edited.value.reason);
   }
@@ -248,6 +241,7 @@ function pullRequest(item: PublishItem, place: Place, github: GitHub, editor: Ed
     body: item.body,
     head: branch,
     base: prepared.value.base,
+    draft: item.draft,
   });
   return created.ok
     ? { item, result: "created", kind: "pr", target: place.target, note: null, ...created.value }
@@ -255,7 +249,11 @@ function pullRequest(item: PublishItem, place: Place, github: GitHub, editor: Ed
 }
 
 function branchName(item: PublishItem): string {
-  const hash = createHash("sha1").update([item.dir, item.proposal.at, item.proposal.title].join("\n")).digest("hex").slice(0, 8);
+  const { at, title, option } = item.proposal;
+  const hash = createHash("sha1")
+    .update([item.dir, at, title, ...(option === null ? [] : [String(option)])].join("\n"))
+    .digest("hex")
+    .slice(0, 8);
   return `arefine/${item.refiner}/${item.groups.join("-")}-${hash}`;
 }
 
@@ -329,10 +327,6 @@ function readIfExists(path: string): string | null {
   return existsSync(path) ? readFileSync(path, "utf8") : null;
 }
 
-function isIssueOnly(file: string): boolean {
-  return ISSUE_ONLY_FILES.some((pattern) => pattern.test(file));
-}
-
 function record(
   item: PublishItem,
   outcome: Extract<PublishOutcome, { result: "created" | "skipped" }>,
@@ -365,6 +359,19 @@ function refinerNames(dir: string): string[] {
   return readdirSync(refinersDir, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name);
 }
 
+type Unit = { proposal: ProposalRecord; key: ProposalKey; option: (ProposalOption & { index: number }) | null };
+
+function units(proposal: ProposalRecord): Unit[] {
+  const key = { at: proposal.at, title: proposal.title };
+  return proposal.options.length === 2
+    ? proposal.options.map((option, index) => ({ proposal, key: { ...key, option: index }, option: { ...option, index } }))
+    : [{ proposal, key: { ...key, option: null }, option: null }];
+}
+
+function sameSource(a: { at: string; title: string }, b: { at: string; title: string }): boolean {
+  return a.at === b.at && a.title === b.title;
+}
+
 function planDir(home: string, dir: string, known: string[], utterances: () => ReadonlyMap<string, string>): PublishItem[] {
   return refinerNames(dir)
     .filter((refiner) => existsSync(proposalsFile(dir, refiner)))
@@ -379,21 +386,29 @@ function planDir(home: string, dir: string, known: string[], utterances: () => R
           .filter((observation) => members.has(observation.id))
           .flatMap((observation) => texts.get(observation.ref.candidate ?? "") ?? []);
       };
-      const issued = published.flatMap((record) => (record.kind === "skipped" ? [] : record.groups));
-      const pending = readProposals(dir, refiner).filter((proposal) => !published.some((record) => sameProposal(record, proposal)));
+      const issuedBy = (unit: Unit) =>
+        published.flatMap((record) => (record.kind === "skipped" || sameSource(record.proposal, unit.key) ? [] : record.groups));
+      const pending = readProposals(dir, refiner)
+        .flatMap(units)
+        .filter((unit) => !published.some((record) => sameProposal(record, unit.key)));
       return pending
-        .reduce<{ items: PublishItem[]; claimed: string[] }>(
-          (acc, proposal) => {
-            const planned = planItem(home, dir, refiner, proposal, known, groupTexts);
+        .reduce<{ items: PublishItem[]; claimed: { key: ProposalKey; groups: string[] }[] }>(
+          (acc, unit) => {
+            const planned = planItem(home, dir, refiner, unit, known, groupTexts);
+            const claimedByOthers = acc.claimed.filter((claim) => !sameSource(claim.key, unit.key)).flatMap((claim) => claim.groups);
+            const issued = issuedBy(unit);
             const item =
               planned.skip !== null
                 ? planned
-                : proposal.groups.some((group) => issued.includes(group))
+                : unit.proposal.groups.some((group) => issued.includes(group))
                   ? { ...planned, skip: "同じまとまりから出した issue か PR があるので、出しません。", retry: false }
-                  : proposal.groups.some((group) => acc.claimed.includes(group))
+                  : unit.proposal.groups.some((group) => claimedByOthers.includes(group))
                     ? { ...planned, skip: "同じまとまりから出す別の提案が先にあるので、そちらを出してから決めます。", retry: true }
                     : planned;
-            return { items: [...acc.items, item], claimed: item.skip === null ? [...acc.claimed, ...proposal.groups] : acc.claimed };
+            return {
+              items: [...acc.items, item],
+              claimed: item.skip === null ? [...acc.claimed, { key: unit.key, groups: unit.proposal.groups }] : acc.claimed,
+            };
           },
           { items: [], claimed: [] },
         )
@@ -405,38 +420,43 @@ function planItem(
   home: string,
   dir: string,
   refiner: string,
-  proposal: ProposalRecord,
+  { proposal, key, option }: Unit,
   known: string[],
   groupTexts: (ids: string[]) => string[],
 ): PublishItem {
+  const title = option === null ? proposal.title : `${proposal.title}（案 ${option.index + 1}：${option.label}）`;
+  const change = optionsText(proposal.change, option === null ? proposal.options : [option]);
+  const proposed = option === null ? proposal.files : option.files;
+  const paired = option !== null;
   const base = {
     dir,
     refiner,
-    proposal: { at: proposal.at, title: proposal.title },
-    title: proposal.title,
-    change: proposal.change,
-    body: proposalBody(proposal.delivery, refiner, proposal.change, proposal.files),
+    proposal: key,
+    title,
+    change,
+    body: proposalBody(proposal.delivery, refiner, change, proposed, paired),
     utterances: [],
     groups: proposal.groups,
     kind: proposal.delivery,
+    draft: false,
     target: null,
     account: null,
-    files: proposal.files,
+    files: proposed,
     retry: false,
     notes: [],
   };
   if (proposal.groups.length === 0) {
     return { ...base, skip: "根拠にしたまとまりが分からない提案なので、レポートにだけ残します。" };
   }
-  const located = locate(proposal);
+  const located = locate(proposed, proposal.workdir);
   if ("skip" in located) {
     return { ...base, skip: located.skip };
   }
   const { target, root } = located;
-  const files = proposal.files.map((file) => relative(root, realFile(absolute(proposal.workdir ?? root, file))));
-  const body = proposalBody("issue", refiner, proposal.change, files);
+  const files = proposed.map((file) => relative(root, realFile(absolute(proposal.workdir ?? root, file))));
+  const body = proposalBody("issue", refiner, change, files, false);
   const utterances = groupTexts(proposal.groups);
-  const leaked = leaks(`${proposal.title}\n${body}`, "本文", target, known, utterances);
+  const leaked = leaks(`${title}\n${body}`, "本文", target, known, utterances);
   if (leaked !== null) {
     return { ...base, target, files, body, skip: `${leaked}レポートにだけ残します。` };
   }
@@ -451,33 +471,27 @@ function planItem(
       skip: `${target} の config.yaml で publish を有効にしていないので、レポートにだけ残します。`,
     };
   }
-  const issueOnly = files.filter(isIssueOnly);
-  const notes =
-    proposal.delivery !== "pr"
-      ? []
-      : issueOnly.length > 0
-        ? [`${issueOnly.join("、")} は承認や自動の動きにかかわるファイルなので、PR でなく issue にします。`]
-        : proposal.risky
-          ? ["取り返しのつかない操作についての指示を含むので、PR でなく issue にします。"]
-          : proposal.loosens_approval
-            ? ["承認や確認を省く方向の変更なので、PR でなく issue にします。"]
-            : [];
-  const kind = notes.length > 0 ? "issue" : proposal.delivery;
+  const draft = proposal.delivery === "pr" && proposal.risky;
   return {
     ...base,
-    kind,
+    draft,
     target,
     account: publish.account,
     files,
-    body: proposalBody(kind, refiner, proposal.change, files),
+    body: proposalBody(proposal.delivery, refiner, change, files, paired),
     utterances,
     skip: null,
-    notes,
+    notes: draft ? ["取り返しのつかない操作についての指示を含むので、Draft の PR にします。"] : [],
   };
 }
 
-function proposalBody(kind: Delivery, refiner: string, change: string, files: string[]): string {
-  const reject = kind === "pr" ? "マージせずに閉じてください" : "「Close as not planned」で閉じてください";
+function proposalBody(kind: Delivery, refiner: string, change: string, files: string[], paired: boolean): string {
+  const reject =
+    kind === "issue"
+      ? "取り入れないときは、「Close as not planned」で閉じてください。"
+      : paired
+        ? "この提案には入れ方が 2 つあり、入れ方ごとに PR を出しています。見比べて片方をマージし、もう片方はマージせずに閉じてください。どちらも取り入れないときは、2 つともマージせずに閉じてください。"
+        : "取り入れないときは、マージせずに閉じてください。";
   return [
     change.trim(),
     "",
@@ -485,23 +499,22 @@ function proposalBody(kind: Delivery, refiner: string, change: string, files: st
     "",
     `書き換えるファイル: ${files.map((file) => `\`${file}\``).join("、")}`,
     "",
-    `aRefine の観点 ${refiner} が、セッションで繰り返し出た指示から出した提案です。取り入れないときは、${reject}。同じ指示からは、もう提案しません。`,
+    `aRefine の観点 ${refiner} が、セッションで繰り返し出た指示から出した提案です。${reject}同じ指示からは、もう提案しません。`,
   ].join("\n");
 }
 
-function locate(record: ProposalRecord): { target: string; root: string } | { skip: string } {
-  if (record.files.length === 0) {
+function locate(files: string[], workdir: string | null): { target: string; root: string } | { skip: string } {
+  if (files.length === 0) {
     return { skip: "書き換えるファイルが分からないので、レポートにだけ残します。" };
   }
-  if (record.workdir === null) {
+  if (workdir === null) {
     return { skip: "観点が読んだ作業フォルダが分からないので、レポートにだけ残します。" };
   }
-  const workdir = record.workdir;
-  const outside = record.files.filter((file) => !inside(workdir, absolute(workdir, file)));
+  const outside = files.filter((file) => !inside(workdir, absolute(workdir, file)));
   if (outside.length > 0) {
     return { skip: `作業フォルダの外のファイル（${outside.join("、")}）を書き換える提案なので、レポートにだけ残します。` };
   }
-  const places = record.files.map((file) => {
+  const places = files.map((file) => {
     const folder = existingFolder(dirname(absolute(workdir, file)));
     return { repo: resolveRepo(folder), root: repoRoot(folder) };
   });

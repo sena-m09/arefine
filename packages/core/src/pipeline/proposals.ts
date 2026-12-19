@@ -6,6 +6,28 @@ import { parseJson } from "./jsonl.ts";
 export const Delivery = z.enum(["pr", "issue"]);
 export type Delivery = z.infer<typeof Delivery>;
 
+export const ProposalOption = z.object({
+  label: z.string().min(1),
+  change: z.string().min(1),
+  files: z.array(z.string()),
+});
+export type ProposalOption = z.infer<typeof ProposalOption>;
+
+export function deliveryOf(options: readonly ProposalOption[]): Delivery {
+  return options.length >= 3 ? "issue" : "pr";
+}
+
+export function optionsText(change: string, options: readonly ProposalOption[]): string {
+  const [only] = options;
+  if (options.length === 1 && only !== undefined) {
+    return [change.trim(), "", only.change.trim()].join("\n");
+  }
+  return [
+    change.trim(),
+    ...options.flatMap((option, i) => ["", `#### 案 ${i + 1}：${option.label}`, "", option.change.trim()]),
+  ].join("\n");
+}
+
 const ProposalRecord = z.object({
   at: z.string(),
   title: z.string(),
@@ -15,6 +37,7 @@ const ProposalRecord = z.object({
   delivery: Delivery,
   risky: z.boolean(),
   loosens_approval: z.boolean().default(false),
+  options: z.array(ProposalOption).default([]),
   workdir: z.string().nullable(),
 });
 export type ProposalRecord = z.infer<typeof ProposalRecord>;

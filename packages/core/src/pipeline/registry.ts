@@ -5,7 +5,7 @@ import type { RefinerOutput } from "./dispatch.ts";
 import type { GroupingOutput } from "./group.ts";
 import { parseJson } from "./jsonl.ts";
 import type { Observation } from "./observation.ts";
-import type { Delivery } from "./proposals.ts";
+import type { ProposalOption } from "./proposals.ts";
 import { writeJsonAtomic } from "./progress.ts";
 
 const Group = z.object({
@@ -31,8 +31,7 @@ export const EMPTY_REGISTRY: Registry = { groups: [], unassigned: [] };
 export type GroupedProposal = {
   title: string;
   change: string;
-  files: string[];
-  delivery: Delivery;
+  options: ProposalOption[];
   risky: boolean;
   loosensApproval: boolean;
   groups: { id: string; observation_ids: string[]; sessions: number }[];
@@ -154,8 +153,7 @@ export function applyJudgments(
     return {
       title: proposal.title,
       change: proposal.change,
-      files: proposal.files,
-      delivery: proposal.delivery,
+      options: proposal.options,
       risky: observed.some((observation) => observation.risk_kind !== null),
       loosensApproval: proposal.loosens_approval,
       groups: members.map((group) => ({

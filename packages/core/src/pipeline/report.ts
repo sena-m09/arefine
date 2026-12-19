@@ -1,5 +1,6 @@
 import { appendFileSync, existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
+import { optionsText } from "./proposals.ts";
 import type { GroupedProposal, RegistryStats, WatchedGroup } from "./registry.ts";
 import { recordReport } from "./unread.ts";
 import { beforeParticle } from "./user.ts";
@@ -31,7 +32,7 @@ export function writeReport(dir: string, repo: string, sections: ReportSection[]
       "",
       `根拠: ${evidence(proposal)}`,
       "",
-      proposal.change.trim(),
+      optionsText(proposal.change, proposal.options),
       "",
     ]),
     ...(section.watch.length === 0

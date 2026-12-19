@@ -97,6 +97,7 @@ function setup() {
         groups?: string[];
         risky?: boolean;
         loosens_approval?: boolean;
+        options?: { label: string; change: string; files: string[] }[];
       }[]
     ) => {
       const folder = join(dirOf("acme/workspace"), "refiners", "prevent");
@@ -201,39 +202,39 @@ describe("arefine publish --dry-run", () => {
     );
   });
 
-  test("承認や自動の動きにかかわるファイルを書き換える提案は、観点が PR と答えても issue にする", () => {
+  test("settings・CI・hook を書き換える提案も、承認や確認を省く方向の提案も、PR にする", () => {
     const { env, workspace, writeConfig, writeProposals } = setup();
     writeConfig("acme/workspace", "publish:\n  account: alice\n");
     writeProposals(
       { title: "settings で止める", change: "deny に足す", files: [join(workspace, ".claude/settings.json")], delivery: "pr", groups: ["I-001"] },
       { title: "CI で止める", change: "workflow を足す", files: [join(workspace, ".github/workflows/check.yml")], delivery: "pr", groups: ["I-002"] },
       { title: "配布する hook で止める", change: "hook を足す", files: [join(workspace, "claude/hooks/guard.sh")], delivery: "pr", groups: ["I-003"] },
+      { title: "確認なしで PR を作ってよい", change: "書き足す", files: [join(workspace, "AGENTS.md")], delivery: "pr", groups: ["I-004"], loosens_approval: true },
     );
 
     const [section] = planPublish(env);
 
-    expect(section?.items.map(({ title, kind }) => ({ title, kind }))).toEqual([
-      { title: "settings で止める", kind: "issue" },
-      { title: "CI で止める", kind: "issue" },
-      { title: "配布する hook で止める", kind: "issue" },
+    expect(section?.items.map(({ title, kind, draft }) => ({ title, kind, draft }))).toEqual([
+      { title: "settings で止める", kind: "pr", draft: false },
+      { title: "CI で止める", kind: "pr", draft: false },
+      { title: "配布する hook で止める", kind: "pr", draft: false },
+      { title: "確認なしで PR を作ってよい", kind: "pr", draft: false },
     ]);
   });
 
-  test("取り返しのつかない操作についての指示や、承認や確認を省く方向の変更を含む提案は、観点が PR と答えても issue にする", () => {
+  test("取り返しのつかない操作についての指示を含む提案は、Draft の PR にする", () => {
     const { env, workspace, writeConfig, writeProposals } = setup();
     writeConfig("acme/workspace", "publish:\n  account: alice\n");
     writeProposals(
       { title: "force push しない", change: "書き足す", files: [join(workspace, "AGENTS.md")], delivery: "pr", groups: ["I-001"], risky: true },
-      { title: "確認なしで PR を作ってよい", change: "書き足す", files: [join(workspace, "AGENTS.md")], delivery: "pr", groups: ["I-002"], loosens_approval: true },
-      { title: "fetch を直接呼ばない", change: "書き足す", files: [join(workspace, "AGENTS.md")], delivery: "pr", groups: ["I-003"] },
+      { title: "fetch を直接呼ばない", change: "書き足す", files: [join(workspace, "AGENTS.md")], delivery: "pr", groups: ["I-002"] },
     );
 
     const [section] = planPublish(env);
 
-    expect(section?.items.map(({ title, kind }) => ({ title, kind }))).toEqual([
-      { title: "force push しない", kind: "issue" },
-      { title: "確認なしで PR を作ってよい", kind: "issue" },
-      { title: "fetch を直接呼ばない", kind: "pr" },
+    expect(section?.items.map(({ title, kind, draft, notes }) => ({ title, kind, draft, notes }))).toEqual([
+      { title: "force push しない", kind: "pr", draft: true, notes: ["取り返しのつかない操作についての指示を含むので、Draft の PR にします。"] },
+      { title: "fetch を直接呼ばない", kind: "pr", draft: false, notes: [] },
     ]);
   });
 
@@ -367,6 +368,70 @@ describe("arefine publish", () => {
     );
     expect(readFileSync(join(workspace, "AGENTS.md"), "utf8")).toBe("# workspace\n");
     expect(issues).toEqual([]);
+  });
+
+  test("Draft の PR にする提案は、Draft として作る", () => {
+    const { workspace, writeConfig, writeProposals, prs, publish } = setup();
+    writeConfig("acme/workspace", "publish:\n  account: alice\n");
+    writeProposals({ title: "force push しない", change: "書き足す", files: [join(workspace, "AGENTS.md")], delivery: "pr", risky: true });
+
+    publish();
+
+    expect(prs.map(({ title, draft }) => ({ title, draft }))).toEqual([{ title: "force push しない", draft: true }]);
+  });
+
+  test("入れ方が 2 つの提案は、入れ方ごとに PR を出し、どちらの本文にもその入れ方の説明だけを載せる", () => {
+    const { workspace, writeConfig, writeProposals, prs, issues, publish } = setup();
+    writeConfig("acme/workspace", "publish:\n  account: alice\n");
+    writeProposals({
+      title: "fetch を直接呼ばない決まりを書く",
+      change: "fetch を直接呼ぶ指示が 3 件",
+      files: [join(workspace, "AGENTS.md")],
+      delivery: "pr",
+      options: [
+        { label: "決まりとして書く", change: "AGENTS.md に決まりを書き足す", files: [join(workspace, "AGENTS.md")] },
+        { label: "例を添えて書く", change: "AGENTS.md に例を添えて書き足す", files: [join(workspace, "AGENTS.md")] },
+      ],
+    });
+
+    publish();
+    publish();
+
+    expect(prs.map(({ title }) => title)).toEqual([
+      "fetch を直接呼ばない決まりを書く（案 1：決まりとして書く）",
+      "fetch を直接呼ばない決まりを書く（案 2：例を添えて書く）",
+    ]);
+    expect(prs[0]?.body).toContain("AGENTS.md に決まりを書き足す");
+    expect(prs[0]?.body).not.toContain("AGENTS.md に例を添えて書き足す");
+    expect(prs[1]?.body).toContain("AGENTS.md に例を添えて書き足す");
+    expect(prs[1]?.body).not.toContain("AGENTS.md に決まりを書き足す");
+    expect(prs[0]?.body).toContain("見比べて片方をマージし、もう片方はマージせずに閉じてください。");
+    expect(prs[0]?.head).not.toBe(prs[1]?.head);
+    expect(issues).toEqual([]);
+  });
+
+  test("入れ方が 3 つ以上の提案は、すべての入れ方を並べた 1 つの issue として出す", () => {
+    const { workspace, writeConfig, writeProposals, prs, issues, publish } = setup();
+    writeConfig("acme/workspace", "publish:\n  account: alice\n");
+    writeProposals({
+      title: "fetch を直接呼ばない決まりを書く",
+      change: "fetch を直接呼ぶ指示が 3 件",
+      files: [join(workspace, "AGENTS.md"), join(workspace, "CLAUDE.md"), join(workspace, ".claude/rules/fetch.md")],
+      delivery: "issue",
+      options: [
+        { label: "AGENTS.md", change: "AGENTS.md に書き足す", files: [join(workspace, "AGENTS.md")] },
+        { label: "CLAUDE.md", change: "CLAUDE.md に書き足す", files: [join(workspace, "CLAUDE.md")] },
+        { label: "rule", change: "rule を足す", files: [join(workspace, ".claude/rules/fetch.md")] },
+      ],
+    });
+
+    publish();
+
+    expect(issues.map(({ title }) => title)).toEqual(["fetch を直接呼ばない決まりを書く"]);
+    expect(issues[0]?.body).toContain("#### 案 1：AGENTS.md\n\nAGENTS.md に書き足す");
+    expect(issues[0]?.body).toContain("#### 案 2：CLAUDE.md\n\nCLAUDE.md に書き足す");
+    expect(issues[0]?.body).toContain("#### 案 3：rule\n\nrule を足す");
+    expect(prs).toEqual([]);
   });
 
   test("PR を作ったのに記録できずに止まっても、次の publish では書き換え直さず、開いている PR を記録する", () => {
