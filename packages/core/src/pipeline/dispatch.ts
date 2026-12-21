@@ -17,7 +17,7 @@ const READ_ONLY_TOOLS = ["Read", "Grep", "Glob"];
 
 const CONTRACT = `## aRefine から渡すものと返してほしいもの
 
-入力には、提案先、作業フォルダ、この観点の設定、判定に回す条件、指示のまとまり、今回まとまりに入った observation の一覧が入っています。
+入力には、提案先、作業フォルダ、提案の置き場、この観点の設定、判定に回す条件、指示のまとまり、今回まとまりに入った observation の一覧が入っています。
 提案先は、リポジトリか、ユーザー単位の設定のどちらかです。ユーザー単位の設定への提案では、observation はいろいろなリポジトリから集めた、どのリポジトリでも通用するとされた指示で、作業フォルダはユーザー単位の設定を管理しているリポジトリです。
 observation は、人間が AI に出した修正指示を 1 件ずつまとめたもので、group は入ったまとまりの id、repo はその指示が出たリポジトリ（分からなければ null）、cwd はその指示が出たときの作業フォルダです。
 stated_as_rule が true の observation は、人間が「今後は」「必ず」のように、これから先も守るルールとして言い切った指示です。
@@ -28,6 +28,7 @@ landed は、その指示が AI に通ったかです。yes は AI が直して�
 id（I-001 など）、指示の中身の 1 文（summary）、これまでの件数（count）、observation が出たリポジトリの一覧（repos。分からないものは null）、今回入った件数（added）、判定に回すか（due）と、前の実行で入った分も含めた observation の集計を持ちます。集計は、landed ごとの件数（landed）、risk_kind ごとの件数（risk_kinds）です。
 前に判定したまとまりには、判定した日時（judged_at）、そのときの件数（count_at_judgment）、取り入れられたかを確かめる対象か（trackable）、取り入れを確かめた日時（resolved_at）、この観点が残した記録（state）も付きます。
 作業フォルダがあるときは、Read・Grep・Glob でそのリポジトリのファイルを読めます。ファイルは書き換えません。
+提案の置き場は、利用者が提案を置いてほしいと指定した、作業フォルダの中のフォルダです。指定があれば、そのフォルダのファイルで実現できる提案はそこに置き、そこでは実現できない提案だけほかの場所を選びます。
 
 返すもの：
 - judgments：今回判定したまとまり。group はまとまりの id です。state には、この観点が次の判定で使う記録を入れます。aRefine は state の中身を読まずに保存し、次の実行でそのまま渡します。trackable は、提案が取り入れられたかを次の判定で確かめられるなら true にします
@@ -73,6 +74,7 @@ export type DispatchResult = {
 export type DispatchTarget = {
   label: string;
   checkout: string | null;
+  proposeTo: string | null;
   accepts: (observation: Observation) => boolean;
 };
 
@@ -197,6 +199,7 @@ export function dispatchRepo(
     prompt: [
       `提案先: ${target.label}`,
       `作業フォルダ: ${cwd ?? "なし（ファイルは読めません）"}`,
+      `提案の置き場: ${target.proposeTo ?? "指定なし"}`,
       `観点の設定: ${JSON.stringify(refiner.settings)}`,
       `判定に回す条件: ${JSON.stringify(refiner.judge)}`,
       "指示のまとまり:",

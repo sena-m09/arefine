@@ -255,6 +255,23 @@ describe("arefine publish --dry-run", () => {
     expect(section?.items.map((item) => item.skip)).toEqual([skip]);
   });
 
+  test("出す先の publish に allow_repo_names を書くと、本文にほかのリポジトリの名前が入っていても出し、手元のパスが入っていれば出さない", () => {
+    const { env, workspace, writeConfig, writeProposals } = setup();
+    writeConfig("acme/workspace", "publish:\n  account: alice\n  allow_repo_names: true\n");
+    writeConfig("acme/app", "refiners:\n  prevent:\n    enabled: true\n");
+    writeProposals(
+      { title: "app の指示を書く", change: "acme/app でも出た指示です", files: [join(workspace, "AGENTS.md")], delivery: "pr", groups: ["I-001"] },
+      { title: "パスを書く", change: "/Users/alice/works/app/AGENTS.md を参考にします", files: [join(workspace, "AGENTS.md")], delivery: "pr", groups: ["I-002"] },
+    );
+
+    const [section] = planPublish(env);
+
+    expect(section?.items.map(({ title, skip }) => ({ title, skip }))).toEqual([
+      { title: "app の指示を書く", skip: null },
+      { title: "パスを書く", skip: "本文に手元のパスが入っているので、レポートにだけ残します。" },
+    ]);
+  });
+
   test("根拠になった発話を本文にそのまま写した提案は出さず、言い換えた提案は、発話と同じパスを書いていても出す", () => {
     const { env, home, workspace, writeConfig, writeProposals } = setup();
     writeConfig("acme/workspace", "publish:\n  account: alice\n");
@@ -370,6 +387,19 @@ describe("arefine publish", () => {
       "# workspace\n- fetch を直接呼ばない\n",
     );
     expect(readFileSync(join(workspace, "AGENTS.md"), "utf8")).toBe("# workspace\n");
+    expect(issues).toEqual([]);
+  });
+
+  test("出す先の publish に allow_repo_names を書くと、ほかのリポジトリの名前を書き足す書き換えも PR にする", () => {
+    const { workspace, writeConfig, writeProposals, editing, prs, issues, publish } = setup();
+    writeConfig("acme/workspace", "publish:\n  account: alice\n  allow_repo_names: true\n");
+    writeConfig("acme/app", "refiners:\n  prevent:\n    enabled: true\n");
+    writeProposals({ title: "app の指示を書く", change: "書き足す", files: [join(workspace, "AGENTS.md")], delivery: "pr" });
+    editing.edits = [{ file: "AGENTS.md", old_text: "# workspace\n", new_text: "# workspace\n- acme/app では fetch を直接呼ばない\n" }];
+
+    publish();
+
+    expect(prs.map(({ title }) => title)).toEqual(["app の指示を書く"]);
     expect(issues).toEqual([]);
   });
 

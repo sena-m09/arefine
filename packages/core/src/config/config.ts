@@ -46,12 +46,24 @@ const RepoConfig = z.strictObject(
       .refine(existsSync, "フォルダが見つかりません。観点に読ませるチェックアウトの場所を書いてください")
       .nullable()
       .default(null),
-    publish: z.strictObject({ account: z.string().min(1, "PR と issue を出す GitHub アカウントを書いてください") }).nullable().default(null),
+    propose_to: z
+      .string()
+      .transform(expandHome)
+      .refine(existsSync, "フォルダが見つかりません。提案の置き場にするフォルダを書いてください")
+      .nullable()
+      .default(null),
+    publish: z
+      .strictObject({
+        account: z.string().min(1, "PR と issue を出す GitHub アカウントを書いてください"),
+        allow_repo_names: z.boolean().default(false),
+      })
+      .nullable()
+      .default(null),
   },
   {
     error: (issue) =>
       issue.code === "unrecognized_keys"
-        ? `リポジトリごとの config.yaml には refiners・custom_refiners・include_repos・checkout・publish だけを書けます。${issue.keys.join("・")} はユーザー単位の config.yaml に書いてください`
+        ? `リポジトリごとの config.yaml には refiners・custom_refiners・include_repos・checkout・propose_to・publish だけを書けます。${issue.keys.join("・")} はユーザー単位の config.yaml に書いてください`
         : undefined,
   },
 );
